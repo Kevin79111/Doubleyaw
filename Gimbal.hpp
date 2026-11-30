@@ -470,15 +470,46 @@ class Gimbal
     {
       motor_control(motor_pit_, motor_pit_feedback_, pit_motor_cmd);
     }
+
+    // ========== Yaw控制：PID vs LQR 切换 ==========
+#if USE_YAW_LQR
+    // LQR模式：小轴控制在双yaw块中处理
+    if (motor_yaw_big_ == nullptr)
+    {
+      // 单轴云台降级为PID（使用Solve()的结果）
+      motor_control(motor_yaw_, motor_yaw_feedback_, yaw_motor_cmd);
+    }
+#else
+    // PID模式：小轴独立控制
     motor_control(motor_yaw_, motor_yaw_feedback_, yaw_motor_cmd);
+#endif
+
+    // 双Yaw控制
     if (motor_yaw_big_ != nullptr)
     {
+#if USE_YAW_LQR
+      // LQR模式：同时计算并控制双轴
+      float out_yaw_big = 0.0f;
+      SolveYawLqr(out_yaw_big, out_yaw, target_yaw_cmd_);
+
+      // 小轴控制（使用LQR计算的力矩）
+      auto yaw_motor_cmd_lqr =
+          Motor::MotorCmd({.mode = Motor::ControlMode::MODE_TORQUE, .torque = out_yaw});
+      motor_control(motor_yaw_, motor_yaw_feedback_, yaw_motor_cmd_lqr);
+
+      // 大轴控制
+      auto yaw_big_motor_cmd = Motor::MotorCmd(
+          {.mode = Motor::ControlMode::MODE_TORQUE, .torque = out_yaw_big});
+      motor_control(motor_yaw_big_, motor_yaw_big_feedback_, yaw_big_motor_cmd);
+#else
+      // PID模式：串级控制大轴（小轴已在上面控制）
       target_big_omega_ = -pid_follow_.Calculate(0.0f, current_yaw_, dt_);
       float out_yaw_big = pid_yaw_big_omega_.Calculate(
           target_big_omega_, motor_yaw_big_feedback_.omega, dt_);
       auto yaw_big_motor_cmd = Motor::MotorCmd(
           {.mode = Motor::ControlMode::MODE_TORQUE, .torque = out_yaw_big});
       motor_control(motor_yaw_big_, motor_yaw_big_feedback_, yaw_big_motor_cmd);
+#endif
     }
   }
 
@@ -505,6 +536,37 @@ class Gimbal
   Motor* motor_yaw_big_;
   float torque_;
   float target_big_omega_ = 0.0f;
+
+// ============================================================================
+// LQR Control Configuration
+// ============================================================================
+#define USE_YAW_LQR 0  // 0=PID control, 1=LQR control
+
+#if USE_YAW_LQR
+  // LQR gain matrix K (2x4)
+  // Control law: u = -K * E, where E = [actual - target] (unified definition)
+  //
+  // State vector definition:
+  //   E[0] = euler_.Yaw() - target_yaw       (endpoint angle error)
+  //   E[1] = abs_angle_yaw_ - 0              (small yaw centering error)
+  //   E[2] = motor_yaw_big_feedback_.omega   (big yaw angular velocity)
+  //   E[3] = motor_yaw_feedback_.omega       (small yaw relative angular velocity)
+  //
+  // Output: u = [tau_big, tau_small]^T
+  //
+  // NOTE: This matrix must be calculated by MATLAB script:
+  //       tools/double_yaw_lqr_design.m
+  //       Replace placeholder values before flight!
+  static constexpr float YAW_LQR_K[2][4] = {
+      {-22.973898642626f, 5.137490879176f, 3.076773881752f, 0.312767116027f},  // tau_big
+      {-12.357674757493f, -3.557716186516f, 0.378373852498f,
+       1.721567822604f},  // tau_small
+  };
+
+  // System parameters for reference (kg·m²)
+  static constexpr float J_YAW_SMALL = 0.005505765f;
+  static constexpr float J_YAW_BIG = 0.026494235f;
+#endif
 
   Motor::Feedback motor_yaw_feedback_;
   Motor::Feedback motor_pit_feedback_;
@@ -634,10 +696,52 @@ class Gimbal
     float fb_yaw = pid_yaw_omega_.Calculate(target_yaw_omega, gyro_data_.z(), dt_);
     yaw_output = ff_yaw + fb_yaw + motor_yaw_feedback_.omega * this->yaw_k_;
     last_yaw_omega_ = target_yaw_omega;
-
-
-
   }
+
+#if USE_YAW_LQR
+  /**
+   * @brief 使用LQR计算双yaw轴力矩输出。
+   *        Compute double-yaw torque outputs using LQR.
+   *
+   * @param tau_big 输出：大轴电机力矩 (N·m)。
+   *                Output: big yaw motor torque (N·m).
+   * @param tau_small 输出：小轴电机力矩 (N·m)。
+   *                  Output: small yaw motor torque (N·m).
+   * @param target_yaw 目标yaw角 (rad)。
+   *                   Target yaw angle (rad).
+   *
+   * @note 状态反馈控制律: u = -K * E
+   *       状态向量定义: E = [actual - target] (统一定义)
+   *       固定底座、固定目标、小轴期望回中的假设。
+   */
+  void SolveYawLqr(float& tau_big, float& tau_small,
+                   const LibXR::CycleValue<float>& target_yaw) const
+  {
+    // 构建状态向量 E = [e_psi, e_qs, qb_dot, qs_dot]
+    // 误差定义: actual - target (统一定义)
+    const float E[4] = {
+        euler_.Yaw() - LibXR::CycleValue<float>(target_yaw),  // E[0]: 末端角误差
+        abs_angle_yaw_,                                       // E[1]: 小轴回中误差 (target=0)
+        motor_yaw_big_feedback_.omega,                        // E[2]: 大轴角速度
+        motor_yaw_feedback_.omega                             // E[3]: 小轴相对角速度
+    };
+
+    // 状态反馈控制律: u = -K * E (负反馈)
+    tau_big = 0.0f;
+    tau_small = 0.0f;
+
+    for (unsigned i = 0; i < 4; ++i)
+    {
+      tau_big -= YAW_LQR_K[0][i] * E[i];
+      tau_small -= YAW_LQR_K[1][i] * E[i];
+    }
+
+    // 可选：力矩限幅
+    // constexpr float MAX_TORQUE = 1.0f;  // N·m
+    // tau_big = std::clamp(tau_big, -MAX_TORQUE, MAX_TORQUE);
+    // tau_small = std::clamp(tau_small, -MAX_TORQUE, MAX_TORQUE);
+  }
+#endif
 
   /**
    * @brief 计算转动惯量前馈 J * (target_omega - last_omega) / dt。
