@@ -558,8 +558,9 @@ class Gimbal
   //       tools/double_yaw_lqr_design.m
   //       Replace placeholder values before flight!
   static constexpr float YAW_LQR_K[2][4] = {
-      {10.0f, 2.0f, 0.7f, 0.2f},   // tau_big gains (PLACEHOLDER)
-      {-2.0f, 19.0f, -0.01f, 0.9f} // tau_small gains (PLACEHOLDER)
+      {-22.973898642626f, 5.137490879176f, 3.076773881752f, 0.312767116027f},  // tau_big
+      {-12.357674757493f, -3.557716186516f, 0.378373852498f,
+       1.721567822604f},  // tau_small
   };
 
   // System parameters for reference (kg·m²)
