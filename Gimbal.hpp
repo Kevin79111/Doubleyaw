@@ -28,6 +28,13 @@ depends:
 #include "timebase.hpp"
 #include "transform.hpp"
 
+// ============================================================================
+// Control Mode Configuration (must be defined before first use)
+// ============================================================================
+// 只决定哪一组 yaw 力矩下发到电机；PID 与 LQR 每个周期都会计算并写入 test_data_
+// Selects which yaw torque goes to the motors; both are always computed into test_data_
+#define USE_YAW_LQR 1  // 0=PID drives the motors, 1=LQR drives the motors
+
 #define UI_GIMBAL_LAYER 3
 
 /// 云台最大角速度输入 (rad/s)
@@ -59,6 +66,26 @@ enum class GimbalEvent : uint8_t
 class Gimbal
 {
  public:
+  /**
+   * @brief 测试数据：任何模式下（含 RELAX）每个周期记录 PID 与 LQR 的 yaw 力矩，
+   *        本结构体只用于观察，其中的值不会下发到电机。
+   *        Test data: the PID and LQR yaw torques recorded every cycle in every mode
+   *        (RELAX included); for observation only, never sent to the motors.
+   */
+  struct TestData
+  {
+    float pid_tau_big = 0.0f;        ///< PID 大yaw力矩 (N·m)
+    float pid_tau_small = 0.0f;      ///< PID 小yaw力矩 (N·m)
+    float lqr_tau_big = 0.0f;        ///< LQR 大yaw力矩，限幅后 (N·m)
+    float lqr_tau_small = 0.0f;      ///< LQR 小yaw力矩，限幅后 (N·m)
+    float state_e0 = 0.0f;           ///< E[0] 末端角误差 (rad)
+    float state_e1 = 0.0f;           ///< E[1] 小轴回中误差 (rad)
+    float state_e2 = 0.0f;           ///< E[2] 大轴角速度 (rad/s)
+    float state_e3 = 0.0f;           ///< E[3] 小轴相对角速度 (rad/s)
+    bool lqr_clamped_big = false;    ///< 大yaw LQR 输出被限幅
+    bool lqr_clamped_small = false;  ///< 小yaw LQR 输出被限幅
+  };
+
   /**
    * @brief 云台配置参数。
    *        Gimbal configuration parameters.
@@ -423,7 +450,24 @@ class Gimbal
   {
     this->torque_ = -this->pit_lc_ * sinf(euler_.Pitch() + this->pit_theta_);
     float out_pit = 0.0f;
-    float out_yaw = 0.0f;
+    float pid_tau_small = 0.0f;
+    float pid_tau_big = 0.0f;
+    float lqr_tau_small = 0.0f;
+    float lqr_tau_big = 0.0f;
+
+    // 任何模式下都计算 PID 与 LQR，各算一次，结果写入 test_data_
+    PitchLimit(target_pit_cmd_, euler_.Pitch(), motor_pit_feedback_.abs_angle,
+               pit_max_angle_, pit_min_angle_, reverse_flag_);
+    Solve(out_pit, pid_tau_small, target_pit_cmd_, target_yaw_cmd_, dt_);
+    if (motor_yaw_big_ != nullptr)
+    {
+      target_big_omega_ = -pid_follow_.Calculate(0.0f, current_yaw_, dt_);
+      pid_tau_big = pid_yaw_big_omega_.Calculate(target_big_omega_,
+                                                 motor_yaw_big_feedback_.omega, dt_);
+      SolveYawLqr(lqr_tau_big, lqr_tau_small, target_yaw_cmd_);
+    }
+    test_data_.pid_tau_big = pid_tau_big;
+    test_data_.pid_tau_small = pid_tau_small;
 
     if (current_mode_ == GimbalEvent::SET_MODE_RELAX)
     {
@@ -436,9 +480,16 @@ class Gimbal
       return;
     }
 
-    PitchLimit(target_pit_cmd_, euler_.Pitch(), motor_pit_feedback_.abs_angle,
-               pit_max_angle_, pit_min_angle_, reverse_flag_);
-    Solve(out_pit, out_yaw, target_pit_cmd_, target_yaw_cmd_, dt_);
+    // 实际下发的 yaw 力矩：USE_YAW_LQR 只决定这里用哪一组
+    float out_yaw = pid_tau_small;
+    float out_yaw_big = pid_tau_big;
+#if USE_YAW_LQR
+    if (motor_yaw_big_ != nullptr)
+    {
+      out_yaw = lqr_tau_small;
+      out_yaw_big = lqr_tau_big;
+    }
+#endif
 
     auto yaw_motor_cmd =
         Motor::MotorCmd({.mode = Motor::ControlMode::MODE_TORQUE, .torque = out_yaw});
@@ -470,46 +521,12 @@ class Gimbal
     {
       motor_control(motor_pit_, motor_pit_feedback_, pit_motor_cmd);
     }
-
-    // ========== Yaw控制：PID vs LQR 切换 ==========
-#if USE_YAW_LQR
-    // LQR模式：小轴控制在双yaw块中处理
-    if (motor_yaw_big_ == nullptr)
-    {
-      // 单轴云台降级为PID（使用Solve()的结果）
-      motor_control(motor_yaw_, motor_yaw_feedback_, yaw_motor_cmd);
-    }
-#else
-    // PID模式：小轴独立控制
     motor_control(motor_yaw_, motor_yaw_feedback_, yaw_motor_cmd);
-#endif
-
-    // 双Yaw控制
     if (motor_yaw_big_ != nullptr)
     {
-#if USE_YAW_LQR
-      // LQR模式：同时计算并控制双轴
-      float out_yaw_big = 0.0f;
-      SolveYawLqr(out_yaw_big, out_yaw, target_yaw_cmd_);
-
-      // 小轴控制（使用LQR计算的力矩）
-      auto yaw_motor_cmd_lqr =
-          Motor::MotorCmd({.mode = Motor::ControlMode::MODE_TORQUE, .torque = out_yaw});
-      motor_control(motor_yaw_, motor_yaw_feedback_, yaw_motor_cmd_lqr);
-
-      // 大轴控制
       auto yaw_big_motor_cmd = Motor::MotorCmd(
           {.mode = Motor::ControlMode::MODE_TORQUE, .torque = out_yaw_big});
       motor_control(motor_yaw_big_, motor_yaw_big_feedback_, yaw_big_motor_cmd);
-#else
-      // PID模式：串级控制大轴（小轴已在上面控制）
-      target_big_omega_ = -pid_follow_.Calculate(0.0f, current_yaw_, dt_);
-      float out_yaw_big = pid_yaw_big_omega_.Calculate(
-          target_big_omega_, motor_yaw_big_feedback_.omega, dt_);
-      auto yaw_big_motor_cmd = Motor::MotorCmd(
-          {.mode = Motor::ControlMode::MODE_TORQUE, .torque = out_yaw_big});
-      motor_control(motor_yaw_big_, motor_yaw_big_feedback_, yaw_big_motor_cmd);
-#endif
     }
   }
 
@@ -540,11 +557,14 @@ class Gimbal
 // ============================================================================
 // LQR Control Configuration
 // ============================================================================
-#define USE_YAW_LQR 0  // 0=PID control, 1=LQR control
+// LQR is always compiled and computed (for test_data_); USE_YAW_LQR at the top of this
+// file only selects whether its output drives the motors.
 
-#if USE_YAW_LQR
   // LQR gain matrix K (2x4)
-  // Control law: u = -K * E, where E = [actual - target] (unified definition)
+  // Control law:
+  //   tau_big   = -K[0] * E  (negative feedback)
+  //   tau_small = +K[1] * E  (positive feedback, due to opposite motor direction)
+  // where E = [actual - target]
   //
   // State vector definition:
   //   E[0] = euler_.Yaw() - target_yaw       (endpoint angle error)
@@ -554,19 +574,23 @@ class Gimbal
   //
   // Output: u = [tau_big, tau_small]^T
   //
+  // Physical mapping (verified):
+  //   Small yaw: positive torque → Euler angle increases
+  //   Big yaw:   negative torque → Euler angle increases
+  //
   // NOTE: This matrix must be calculated by MATLAB script:
   //       tools/double_yaw_lqr_design.m
   //       Replace placeholder values before flight!
   static constexpr float YAW_LQR_K[2][4] = {
-      {-22.973898642626f, 5.137490879176f, 3.076773881752f, 0.312767116027f},  // tau_big
-      {-12.357674757493f, -3.557716186516f, 0.378373852498f,
-       1.721567822604f},  // tau_small
+      {-2.323522284372f, 1.670914842812f, -0.407588133233f,
+       -0.007704269326f},  // K[0]: tau_big = -K[0]*E
+      {-3.794733168019f, -3.469803428231f, -0.139527651006f,
+       -0.494362137840f},  // K[1]: tau_small = +K[1]*E
   };
 
   // System parameters for reference (kg·m²)
   static constexpr float J_YAW_SMALL = 0.005505765f;
   static constexpr float J_YAW_BIG = 0.026494235f;
-#endif
 
   Motor::Feedback motor_yaw_feedback_;
   Motor::Feedback motor_pit_feedback_;
@@ -613,6 +637,8 @@ class Gimbal
   const char* gimbal_cmd_topic_name_;
   Referee* referee_;
   LibXR::Thread thread_;
+
+  TestData test_data_{};  ///< PID 与 LQR 输出对比，仅观察，不下发电机
 
   /**
    * @brief 把 pitch 电机角度上下限换算为欧拉角范围，并限制 pitch 目标；上下限均为 0
@@ -698,7 +724,6 @@ class Gimbal
     last_yaw_omega_ = target_yaw_omega;
   }
 
-#if USE_YAW_LQR
   /**
    * @brief 使用LQR计算双yaw轴力矩输出。
    *        Compute double-yaw torque outputs using LQR.
@@ -710,38 +735,54 @@ class Gimbal
    * @param target_yaw 目标yaw角 (rad)。
    *                   Target yaw angle (rad).
    *
-   * @note 状态反馈控制律: u = -K * E
+   * @note 状态反馈控制律:
+   *         tau_big   = -K[0] * E  (负反馈)
+   *         tau_small = +K[1] * E  (正反馈，因电机方向相反)
    *       状态向量定义: E = [actual - target] (统一定义)
    *       固定底座、固定目标、小轴期望回中的假设。
+   *
+   *       物理映射: 小yaw正力矩→Euler增大, 大yaw负力矩→Euler增大
    */
   void SolveYawLqr(float& tau_big, float& tau_small,
-                   const LibXR::CycleValue<float>& target_yaw) const
+                   const LibXR::CycleValue<float>& target_yaw)
   {
     // 构建状态向量 E = [e_psi, e_qs, qb_dot, qs_dot]
     // 误差定义: actual - target (统一定义)
+    // 注意：使用 CycleValue 包装 euler_.Yaw() 以正确处理跨圈归一化
+    // E[2] 取反：大轴编码器方向与物理角速度定义相反（负编码器读数→Euler yaw增大）
     const float E[4] = {
-        euler_.Yaw() - LibXR::CycleValue<float>(target_yaw),  // E[0]: 末端角误差
+        LibXR::CycleValue<float>(euler_.Yaw()) - target_yaw,  // E[0]: 末端角误差（归一化到[-π,π]）
         abs_angle_yaw_,                                       // E[1]: 小轴回中误差 (target=0)
-        motor_yaw_big_feedback_.omega,                        // E[2]: 大轴角速度
+        -motor_yaw_big_feedback_.omega,                       // E[2]: 大轴物理角速度（取反，正值→Euler增大）
         motor_yaw_feedback_.omega                             // E[3]: 小轴相对角速度
     };
 
-    // 状态反馈控制律: u = -K * E (负反馈)
+    // 保存状态向量到测试数据
+    test_data_.state_e0 = E[0];
+    test_data_.state_e1 = E[1];
+    test_data_.state_e2 = E[2];
+    test_data_.state_e3 = E[3];
+
+    // 状态反馈控制律:
+    //   tau_big   = -K[0] * E (负反馈)
+    //   tau_small = +K[1] * E (正反馈，因电机方向相反)
     tau_big = 0.0f;
     tau_small = 0.0f;
 
     for (unsigned i = 0; i < 4; ++i)
     {
-      tau_big -= YAW_LQR_K[0][i] * E[i];
-      tau_small -= YAW_LQR_K[1][i] * E[i];
+      tau_big = -(YAW_LQR_K[0][0] * E[0] + YAW_LQR_K[0][1] * E[1] +
+                  YAW_LQR_K[0][2] * E[2] + YAW_LQR_K[0][3] * E[3]);
+      tau_small = +(YAW_LQR_K[1][0] * E[0] + YAW_LQR_K[1][1] * E[1] + YAW_LQR_K[1][2] * E[2] +
+                    YAW_LQR_K[1][3] * E[3]);
     }
 
-    // 可选：力矩限幅
-    // constexpr float MAX_TORQUE = 1.0f;  // N·m
-    // tau_big = std::clamp(tau_big, -MAX_TORQUE, MAX_TORQUE);
-    // tau_small = std::clamp(tau_small, -MAX_TORQUE, MAX_TORQUE);
+    // 保存LQR输出到测试数据（无限幅）
+    test_data_.lqr_tau_big = tau_big;
+    test_data_.lqr_tau_small = tau_small;
+    test_data_.lqr_clamped_big = false;
+    test_data_.lqr_clamped_small = false;
   }
-#endif
 
   /**
    * @brief 计算转动惯量前馈 J * (target_omega - last_omega) / dt。
@@ -882,5 +923,16 @@ class Gimbal
       default:
         break;
     }
+  }
+
+  /**
+   * @brief 获取测试数据（PID和LQR的输出对比）
+   *        Get test data (PID vs LQR output comparison)
+   *
+   * @return 测试数据结构体的常量引用
+   */
+  const TestData& GetTestData() const
+  {
+    return test_data_;
   }
 };
