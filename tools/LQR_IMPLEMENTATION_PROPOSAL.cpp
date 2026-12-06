@@ -10,8 +10,8 @@
  */
 
 // ============================================================================
-// 改动1: 在 Gimbal.hpp 私有成员区域添加 LQR 增益矩阵和控制开关
-// 位置：class Gimbal 的 private 区域，建议放在 line 505 附近
+// 改动1: 在 Doubleyaw.hpp 私有成员区域添加 LQR 增益矩阵和控制开关
+// 位置：class Doubleyaw 的 private 区域，建议放在 line 505 附近
 // ============================================================================
 
 #define USE_YAW_LQR 1  // 0=PID控制, 1=LQR控制
@@ -40,7 +40,7 @@
 
 // ============================================================================
 // 改动2: 添加 SolveYawLqr 成员函数
-// 位置：class Gimbal 的 private 区域，建议放在 Solve() 函数后面
+// 位置：class Doubleyaw 的 private 区域，建议放在 Solve() 函数后面
 // ============================================================================
 
 #if USE_YAW_LQR
@@ -113,7 +113,7 @@
 
     // ... motor_control lambda ...
 
-    if (current_mode_ == GimbalEvent::SET_MODE_ZERO)
+    if (current_mode_ == DoubleyawEvent::SET_MODE_ZERO)
     {
       motor_pit_->Relax();
     }
@@ -142,7 +142,7 @@ void Control()  // 这是修改后的完整 Control() 函数示例
   float out_yaw = 0.0f;
   float out_yaw_big = 0.0f;
 
-  if (current_mode_ == GimbalEvent::SET_MODE_RELAX)
+  if (current_mode_ == DoubleyawEvent::SET_MODE_RELAX)
   {
     motor_yaw_->Disable();
     motor_pit_->Disable();
@@ -206,7 +206,7 @@ void Control()  // 这是修改后的完整 Control() 函数示例
   };
 
   // Pitch输出
-  if (current_mode_ == GimbalEvent::SET_MODE_ZERO)
+  if (current_mode_ == DoubleyawEvent::SET_MODE_ZERO)
   {
     motor_pit_->Relax();
   }

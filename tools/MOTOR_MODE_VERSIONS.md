@@ -9,7 +9,7 @@
 已保存在 git 历史中，可通过以下方式恢复：
 
 ```bash
-cd Modules/QDU-Robomaster/Gimbal
+cd Modules/Kevin79111/Doubleyaw
 git log --oneline -5  # 查看提交历史
 # 找到 MODE_CURRENT 版本的 commit hash
 git diff <commit_hash> Gimbal.hpp  # 查看差异

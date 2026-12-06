@@ -29,7 +29,7 @@
 
 ### 切换到 LQR 版本
 ```bash
-cd Modules/QDU-Robomaster/Gimbal
+cd Modules/Kevin79111/Doubleyaw
 
 # 方法1: 直接切换（推荐）
 git checkout 7a8e7c2 -- Gimbal.hpp
@@ -42,7 +42,7 @@ git checkout 7a8e7c2 -- Gimbal.hpp
 
 ### 切换回 PID 版本
 ```bash
-cd Modules/QDU-Robomaster/Gimbal
+cd Modules/Kevin79111/Doubleyaw
 
 # 恢复到当前 PID 版本
 git checkout eccaefc -- Gimbal.hpp
@@ -57,12 +57,12 @@ git checkout HEAD -- Gimbal.hpp
 
 ```bash
 # 查看当前 Gimbal 的 commit
-cd Modules/QDU-Robomaster/Gimbal
+cd Modules/Kevin79111/Doubleyaw
 git rev-parse HEAD
 
 # 编辑主项目 xrobot.lock
 cd ../../..
-# 修改 QDU-Robomaster/Gimbal 的 commit 字段为上面的 hash
+# 修改 Kevin79111/Doubleyaw 的 commit 字段为上面的 hash
 
 # 重新生成
 xrobot gen -c User/RobotConfig/hero.yaml
@@ -85,7 +85,7 @@ xrobot gen -c User/RobotConfig/hero.yaml
 
 ### Step 1: 切换到 LQR 版本
 ```bash
-cd Modules/QDU-Robomaster/Gimbal
+cd Modules/Kevin79111/Doubleyaw
 git checkout 7a8e7c2 -- Gimbal.hpp
 git commit -m "switch: 启用 LQR 控制版本"
 ```
@@ -97,10 +97,10 @@ double_yaw_lqr_design
 ```
 
 ### Step 3: 替换增益矩阵
-复制 MATLAB 输出，替换 `Gimbal.hpp` Line 549-552
+复制 MATLAB 输出，替换 `Doubleyaw.hpp` Line 549-552
 
 ### Step 4: 启用 LQR
-修改 `Gimbal.hpp` Line 543：
+修改 `Doubleyaw.hpp` Line 543：
 ```cpp
 #define USE_YAW_LQR 1  // 从 0 改为 1
 ```
@@ -119,7 +119,7 @@ tools/build.sh -c User/RobotConfig/hero.yaml -p debug
 ### 如果 LQR 测试失败
 ```bash
 # 立即切换回 PID 版本
-cd Modules/QDU-Robomaster/Gimbal
+cd Modules/Kevin79111/Doubleyaw
 git checkout eccaefc -- Gimbal.hpp
 git commit -m "rollback: LQR 测试失败，恢复 PID"
 
@@ -131,7 +131,7 @@ xrobot gen -c User/RobotConfig/hero.yaml
 
 ### 查看版本历史
 ```bash
-cd Modules/QDU-Robomaster/Gimbal
+cd Modules/Kevin79111/Doubleyaw
 git log --oneline --graph -10
 ```
 

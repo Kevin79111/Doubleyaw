@@ -2,7 +2,7 @@
 
 // clang-format off
 /* === MODULE MANIFEST V2 ===
-module_description: 云台控制模块：pitch / yaw 两轴的角度环与角速度环闭环控制 / Gimbal control Module with cascaded angle and angular-velocity loops on the pitch and yaw axes
+module_description: 云台控制模块：pitch / yaw 两轴的角度环与角速度环闭环控制 / Doubleyaw control Module with cascaded angle and angular-velocity loops on the pitch and yaw axes
 depends:
 - id: QDU-Robomaster/CMD
   ref: same-or-dev
@@ -35,7 +35,7 @@ depends:
 // Selects which yaw torque goes to the motors; both are always computed into test_data_
 #define USE_YAW_LQR 1  // 0=PID drives the motors, 1=LQR drives the motors
 
-#define UI_GIMBAL_LAYER 3
+#define UI_DOUBLEYAW_LAYER 3
 
 /// 云台最大角速度输入 (rad/s)
 /// Maximum angular-velocity input of the gimbal (rad/s)
@@ -43,9 +43,9 @@ static constexpr float GIMBAL_MAX_SPEED = static_cast<float>(LibXR::TWO_PI) * 2.
 
 /**
  * @brief 云台模式事件。
- *        Gimbal mode events.
+ *        Doubleyaw mode events.
  */
-enum class GimbalEvent : uint8_t
+enum class DoubleyawEvent : uint8_t
 {
   SET_MODE_RELAX,            ///< 放松：失能电机，目标清零
                              ///< Relax: motors disabled, targets cleared
@@ -60,10 +60,10 @@ enum class GimbalEvent : uint8_t
 
 /**
  * @brief 云台控制模块：pitch / yaw 两轴的角度环与角速度环闭环控制。
- *        Gimbal control Module with cascaded angle and angular-velocity loops on the
+ *        Doubleyaw control Module with cascaded angle and angular-velocity loops on the
  *        pitch and yaw axes.
  */
-class Gimbal
+class Doubleyaw
 {
  public:
   /**
@@ -88,7 +88,7 @@ class Gimbal
 
   /**
    * @brief 云台配置参数。
-   *        Gimbal configuration parameters.
+   *        Doubleyaw configuration parameters.
    */
   struct Param
   {
@@ -142,8 +142,8 @@ class Gimbal
   };
 
   /**
-   * @brief 构造 Gimbal，创建控制线程并注册模式事件。
-   *        Construct Gimbal, create the control thread and register the mode events.
+   * @brief 构造 Doubleyaw，创建控制线程并注册模式事件。
+   *        Construct Doubleyaw, create the control thread and register the mode events.
    *
    * @param cmd 命令模块实例。
    *            Command Module instance.
@@ -158,7 +158,7 @@ class Gimbal
    * @param param 配置参数。
    *              Configuration parameters.
    */
-  Gimbal(CMD& cmd, Motor& motor_pit, Motor& motor_yaw, Referee* referee,
+  Doubleyaw(CMD& cmd, Motor& motor_pit, Motor& motor_yaw, Referee* referee,
          Motor* motor_yaw_big, const Param& param)
       : cmd_(cmd),
         pid_yaw_angle_(param.pid_yaw_angle),
@@ -192,43 +192,43 @@ class Gimbal
     thread_.Create(this, ThreadFunc, "GimbalThread", param.task_stack_depth,
                    param.thread_priority);
     auto lost_ctrl_callback = LibXR::Callback<uint32_t>::Create(
-        [](bool in_isr, Gimbal* gimbal, uint32_t event_id)
+        [](bool in_isr, Doubleyaw* gimbal, uint32_t event_id)
         {
           UNUSED(in_isr);
           UNUSED(event_id);
-          gimbal->SetMode(GimbalEvent::SET_MODE_RELAX);
+          gimbal->SetMode(DoubleyawEvent::SET_MODE_RELAX);
         },
         this);
 
     auto start_ctrl_callback = LibXR::Callback<uint32_t>::Create(
-        [](bool in_isr, Gimbal* gimbal, uint32_t event_id)
+        [](bool in_isr, Doubleyaw* gimbal, uint32_t event_id)
         {
           UNUSED(in_isr);
           UNUSED(event_id);
-          gimbal->SetMode(GimbalEvent::SET_MODE_RELAX);
+          gimbal->SetMode(DoubleyawEvent::SET_MODE_RELAX);
         },
         this);
 
     auto callback = LibXR::Callback<uint32_t>::Create(
-        [](bool in_isr, Gimbal* gimbal, uint32_t event_id)
+        [](bool in_isr, Doubleyaw* gimbal, uint32_t event_id)
         {
           UNUSED(in_isr);
-          gimbal->SetMode(static_cast<GimbalEvent>(event_id));
+          gimbal->SetMode(static_cast<DoubleyawEvent>(event_id));
         },
         this);
 
     cmd_.GetEvent().Register(CMD::CMD_EVENT_LOST_CTRL, lost_ctrl_callback);
     cmd_.GetEvent().Register(CMD::CMD_EVENT_START_CTRL, start_ctrl_callback);
-    gimbal_event_.Register(static_cast<uint32_t>(GimbalEvent::SET_MODE_RELAX), callback);
-    gimbal_event_.Register(static_cast<uint32_t>(GimbalEvent::SET_MODE_COMMON), callback);
-    gimbal_event_.Register(static_cast<uint32_t>(GimbalEvent::SET_MODE_AUTOPATROL),
+    gimbal_event_.Register(static_cast<uint32_t>(DoubleyawEvent::SET_MODE_RELAX), callback);
+    gimbal_event_.Register(static_cast<uint32_t>(DoubleyawEvent::SET_MODE_COMMON), callback);
+    gimbal_event_.Register(static_cast<uint32_t>(DoubleyawEvent::SET_MODE_AUTOPATROL),
                            callback);
-    gimbal_event_.Register(static_cast<uint32_t>(GimbalEvent::SET_MODE_LOW_SENSITIVITY),
+    gimbal_event_.Register(static_cast<uint32_t>(DoubleyawEvent::SET_MODE_LOW_SENSITIVITY),
                            callback);
-    gimbal_event_.Register(static_cast<uint32_t>(GimbalEvent::SET_MODE_ZERO), callback);
+    gimbal_event_.Register(static_cast<uint32_t>(DoubleyawEvent::SET_MODE_ZERO), callback);
   };
 
-  Gimbal(CMD& cmd, Motor& motor_pit, Motor& motor_yaw, Referee* referee,
+  Doubleyaw(CMD& cmd, Motor& motor_pit, Motor& motor_yaw, Referee* referee,
          const Param& param = {.task_stack_depth = 2048,
                                .pid_yaw_angle = {.k = 0.0f,
                                                  .p = 0.0f,
@@ -288,7 +288,7 @@ class Gimbal
                                .euler_topic_name = "gimbal_euler",
                                .gyro_topic_name = "gimbal_gyro",
                                .gimbal_cmd_topic_name = "gimbal_cmd"})
-      : Gimbal(cmd, motor_pit, motor_yaw, referee, nullptr, param)
+      : Doubleyaw(cmd, motor_pit, motor_yaw, referee, nullptr, param)
   {
   }
 
@@ -297,10 +297,10 @@ class Gimbal
    * Control。 Control thread function: subscribes to the command, attitude and angular
    *        velocity Topics and runs Update, ParseCMD and Control every 2 ms.
    *
-   * @param gimbal Gimbal 实例指针。
-   *               Pointer to the Gimbal instance.
+   * @param gimbal Doubleyaw 实例指针。
+   *               Pointer to the Doubleyaw instance.
    */
-  static void ThreadFunc(Gimbal* gimbal)
+  static void ThreadFunc(Doubleyaw* gimbal)
   {
     LibXR::Topic::ASyncSubscriber<CMD::GimbalCMD> cmd_suber(
         gimbal->gimbal_cmd_topic_name_);
@@ -377,7 +377,7 @@ class Gimbal
    */
   void ParseCMD()
   {
-    if (current_mode_ == GimbalEvent::SET_MODE_ZERO)
+    if (current_mode_ == DoubleyawEvent::SET_MODE_ZERO)
     {
       target_yaw_cmd_ = yaw_zero_;
       target_yaw_dot_ = 0.0f;
@@ -386,7 +386,7 @@ class Gimbal
     }
     if (cmd_.GetCtrlMode() == CMD::Mode::CMD_OP_CTRL)
     {
-      if (current_mode_ == GimbalEvent::SET_MODE_LOW_SENSITIVITY)
+      if (current_mode_ == DoubleyawEvent::SET_MODE_LOW_SENSITIVITY)
       {
         target_yaw_cmd_ += cmd_data_.yaw * this->dt_ * GIMBAL_MAX_SPEED * 0.1f;
         target_pit_cmd_ += cmd_data_.pit * this->dt_ * GIMBAL_MAX_SPEED * 0.1f;
@@ -418,7 +418,7 @@ class Gimbal
       }
       else
       {
-        if (current_mode_ == GimbalEvent::SET_MODE_AUTOPATROL)
+        if (current_mode_ == DoubleyawEvent::SET_MODE_AUTOPATROL)
         {
           target_pit_cmd_ -=
               patrol_range_ * (2 / M_PI) *
@@ -469,7 +469,7 @@ class Gimbal
     test_data_.pid_tau_big = pid_tau_big;
     test_data_.pid_tau_small = pid_tau_small;
 
-    if (current_mode_ == GimbalEvent::SET_MODE_RELAX)
+    if (current_mode_ == DoubleyawEvent::SET_MODE_RELAX)
     {
       motor_yaw_->Disable();
       motor_pit_->Disable();
@@ -513,7 +513,7 @@ class Gimbal
       }
     };
 
-    if (current_mode_ == GimbalEvent::SET_MODE_ZERO)
+    if (current_mode_ == DoubleyawEvent::SET_MODE_ZERO)
     {
       motor_pit_->Relax();
     }
@@ -531,8 +531,8 @@ class Gimbal
   }
 
   /**
-   * @brief 获取云台模式事件对象，激活 GimbalEvent 对应的事件 ID 即切换模式。
-   *        Get the gimbal mode event object; activating the event ID of a GimbalEvent
+   * @brief 获取云台模式事件对象，激活 DoubleyawEvent 对应的事件 ID 即切换模式。
+   *        Get the gimbal mode event object; activating the event ID of a DoubleyawEvent
    *        value switches the mode.
    *
    * @return 云台模式事件对象的引用。
@@ -601,7 +601,7 @@ class Gimbal
   LibXR::EulerAngle<float> euler_;
 
   LibXR::Event gimbal_event_;
-  GimbalEvent current_mode_ = GimbalEvent::SET_MODE_RELAX;
+  DoubleyawEvent current_mode_ = DoubleyawEvent::SET_MODE_RELAX;
 
   LibXR::Topic topic_yaw_angle_ = LibXR::Topic::CreateTopic<float>("yawmotor_angle");
   LibXR::Topic topic_pit_angle_ = LibXR::Topic::CreateTopic<float>("pitchmotor_angle");
@@ -816,17 +816,17 @@ class Gimbal
    * @param gimbal_event 目标模式。
    *                     Target mode.
    */
-  void SetMode(GimbalEvent gimbal_event)
+  void SetMode(DoubleyawEvent gimbal_event)
   {
     if (gimbal_event == current_mode_)
     {
       return;
     };
     // SET_MODE_COMMON 与 SET_MODE_LOW_SENSITIVITY 之间切换时保持目标与 PID 状态
-    if ((current_mode_ == GimbalEvent::SET_MODE_COMMON &&
-         gimbal_event == GimbalEvent::SET_MODE_LOW_SENSITIVITY) ||
-        (current_mode_ == GimbalEvent::SET_MODE_LOW_SENSITIVITY &&
-         gimbal_event == GimbalEvent::SET_MODE_COMMON))
+    if ((current_mode_ == DoubleyawEvent::SET_MODE_COMMON &&
+         gimbal_event == DoubleyawEvent::SET_MODE_LOW_SENSITIVITY) ||
+        (current_mode_ == DoubleyawEvent::SET_MODE_LOW_SENSITIVITY &&
+         gimbal_event == DoubleyawEvent::SET_MODE_COMMON))
     {
       current_mode_ = gimbal_event;
       return;
@@ -835,7 +835,7 @@ class Gimbal
 
     switch (gimbal_event)
     {
-      case GimbalEvent::SET_MODE_RELAX:
+      case DoubleyawEvent::SET_MODE_RELAX:
         motor_yaw_->Disable();
         motor_pit_->Disable();
         if (motor_yaw_big_ != nullptr)
@@ -855,7 +855,7 @@ class Gimbal
         target_pit_dot_ = 0.0f;
         target_pit_ddot_ = 0.0f;
         break;
-      case GimbalEvent::SET_MODE_ZERO:
+      case DoubleyawEvent::SET_MODE_ZERO:
         pid_pit_angle_.Reset();
         pid_pit_omega_.Reset();
         pid_yaw_angle_.Reset();
@@ -871,7 +871,7 @@ class Gimbal
         target_pit_dot_ = 0.0f;
         target_pit_ddot_ = 0.0f;
         break;
-      case GimbalEvent::SET_MODE_COMMON:
+      case DoubleyawEvent::SET_MODE_COMMON:
         target_pit_cmd_ = euler_.Pitch();
         target_yaw_cmd_ = euler_.Yaw();
         pid_pit_angle_.Reset();
@@ -887,7 +887,7 @@ class Gimbal
         target_pit_dot_ = 0.0f;
         target_pit_ddot_ = 0.0f;
         break;
-      case GimbalEvent::SET_MODE_AUTOPATROL:
+      case DoubleyawEvent::SET_MODE_AUTOPATROL:
         patrol_start_time = LibXR::Timebase::GetMilliseconds();
         target_pit_cmd_ = euler_.Pitch();
         target_yaw_cmd_ = euler_.Yaw();
@@ -904,7 +904,7 @@ class Gimbal
         target_pit_dot_ = 0.0f;
         target_pit_ddot_ = 0.0f;
         break;
-      case GimbalEvent::SET_MODE_LOW_SENSITIVITY:
+      case DoubleyawEvent::SET_MODE_LOW_SENSITIVITY:
         target_pit_cmd_ = euler_.Pitch();
         target_yaw_cmd_ = euler_.Yaw();
         pid_pit_angle_.Reset();

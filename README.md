@@ -1,28 +1,28 @@
-# Gimbal
+# Doubleyaw
 
 云台控制模块：pitch / yaw 两轴的角度环与角速度环闭环控制 / Gimbal control Module with cascaded angle and angular-velocity loops on the pitch and yaw axes
 
 ## 1. 模块作用 / Purpose
 
-构造时，Gimbal 创建线程 `GimbalThread`（栈深 `param.task_stack_depth`，优先级 `param.thread_priority`）。线程订阅云台命令、姿态欧拉角和角速度三个 Topic，每轮依次刷新电机反馈、解析命令、计算并下发输出，然后休眠 2 ms。
+构造时，Doubleyaw 创建线程 `GimbalThread`（栈深 `param.task_stack_depth`，优先级 `param.thread_priority`）。线程订阅云台命令、姿态欧拉角和角速度三个 Topic，每轮依次刷新电机反馈、解析命令、计算并下发输出，然后休眠 2 ms。
 
 控制以 IMU 欧拉角为角度反馈、IMU 角速度为角速度反馈，两轴各有一组角度环与角速度环。pitch 输出由转动惯量前馈（`j_pit`）、角速度环和重力补偿 `-pit_lc · sin(pitch + pit_theta)` 组成；yaw 输出由转动惯量前馈（`j_yaw`）、角速度环和阻尼项 `yaw_k · yaw 电机角速度` 组成。两轴输出均以力矩模式下发给电机。
 
-每轮刷新反馈后，Gimbal 发布 yaw 与 pitch 电机相对零点的角度（见第 4 节 Topic）。
+每轮刷新反馈后，Doubleyaw 发布 yaw 与 pitch 电机相对零点的角度（见第 4 节 Topic）。
 
-pitch 的机械限位由 `pit_max_angle` 与 `pit_min_angle` 给出，二者是 pitch 电机 `abs_angle` 的上下限，均为 0 时不限位。Gimbal 把限位换算为欧拉角范围并限制 pitch 目标，`reverse_flag` 给出电机角与欧拉角的方向关系。
+pitch 的机械限位由 `pit_max_angle` 与 `pit_min_angle` 给出，二者是 pitch 电机 `abs_angle` 的上下限，均为 0 时不限位。Doubleyaw 把限位换算为欧拉角范围并限制 pitch 目标，`reverse_flag` 给出电机角与欧拉角的方向关系。
 
-Upon construction, Gimbal creates the thread `GimbalThread` (stack depth `param.task_stack_depth`, priority `param.thread_priority`). The thread subscribes to the gimbal command, attitude Euler angle and angular velocity Topics. Each iteration refreshes the motor feedback, parses the command, computes and sends the outputs, and then sleeps for 2 ms.
+Upon construction, Doubleyaw creates the thread `GimbalThread` (stack depth `param.task_stack_depth`, priority `param.thread_priority`). The thread subscribes to the gimbal command, attitude Euler angle and angular velocity Topics. Each iteration refreshes the motor feedback, parses the command, computes and sends the outputs, and then sleeps for 2 ms.
 
 The control uses the IMU Euler angles as angle feedback and the IMU angular velocity as angular-velocity feedback, with one angle loop and one angular-velocity loop per axis. The pitch output consists of the moment-of-inertia feedforward (`j_pit`), the angular-velocity loop and the gravity compensation `-pit_lc · sin(pitch + pit_theta)`. The yaw output consists of the moment-of-inertia feedforward (`j_yaw`), the angular-velocity loop and the damping term `yaw_k · yaw motor angular velocity`. Both outputs are sent to the motors in torque mode.
 
-After each feedback refresh, Gimbal publishes the yaw and pitch motor angles relative to their zero points (see Topic in section 4).
+After each feedback refresh, Doubleyaw publishes the yaw and pitch motor angles relative to their zero points (see Topic in section 4).
 
-The pitch mechanical limit is given by `pit_max_angle` and `pit_min_angle`, the upper and lower bounds of the pitch motor `abs_angle`; limiting is disabled when both are 0. Gimbal converts the limits to an Euler angle range and clamps the pitch target with it; `reverse_flag` gives the direction relationship between the motor angle and the Euler angle.
+The pitch mechanical limit is given by `pit_max_angle` and `pit_min_angle`, the upper and lower bounds of the pitch motor `abs_angle`; limiting is disabled when both are 0. Doubleyaw converts the limits to an Euler angle range and clamps the pitch target with it; `reverse_flag` gives the direction relationship between the motor angle and the Euler angle.
 
 ## 2. 模式与目标解析 / Modes and Target Resolution
 
-`GetEvent()` 返回的 `LibXR::Event` 注册了全局枚举 `GimbalEvent` 的四个值：`SET_MODE_RELAX`、`SET_MODE_COMMON`、`SET_MODE_AUTOPATROL`、`SET_MODE_LOW_SENSITIVITY`。激活对应的事件 ID 即切换模式，通常由 `EventBinder` 把遥控器事件绑定到这些 ID。CMD 的 `CMD_EVENT_START_CTRL` 与 `CMD_EVENT_LOST_CTRL` 都切换到 `SET_MODE_RELAX`。
+`GetEvent()` 返回的 `LibXR::Event` 注册了全局枚举 `DoubleyawEvent` 的四个值：`SET_MODE_RELAX`、`SET_MODE_COMMON`、`SET_MODE_AUTOPATROL`、`SET_MODE_LOW_SENSITIVITY`。激活对应的事件 ID 即切换模式，通常由 `EventBinder` 把遥控器事件绑定到这些 ID。CMD 的 `CMD_EVENT_START_CTRL` 与 `CMD_EVENT_LOST_CTRL` 都切换到 `SET_MODE_RELAX`。
 
 - `SET_MODE_RELAX`：失能电机，目标清零，PID 复位；运行期间两轴电机 `Relax()`。
 - 其他模式：切入时以当前姿态为目标并复位 PID；`SET_MODE_COMMON` 与 `SET_MODE_LOW_SENSITIVITY` 之间切换时保持当前目标与 PID 状态。
@@ -33,7 +33,7 @@ The pitch mechanical limit is given by `pit_max_angle` and `pit_min_angle`, the 
 - 自动控制且 `cmd.GetAIGimbalStatus()` 为真：直接使用 `gimbal_cmd` 的目标角及其一阶、二阶导数，导数作为前馈。
 - 自动控制且 `cmd.GetAIGimbalStatus()` 为假：`SET_MODE_AUTOPATROL` 下 yaw 目标以 1 rad/s 匀速增加，pitch 目标按 `patrol_range` 与 `patrol_omega` 周期性摆动；其他模式按摇杆输入积分，yaw 方向取反。
 
-`GetEvent()` returns a `LibXR::Event` on which the four values of the global enum `GimbalEvent` are registered: `SET_MODE_RELAX`, `SET_MODE_COMMON`, `SET_MODE_AUTOPATROL` and `SET_MODE_LOW_SENSITIVITY`. Activating the corresponding event ID switches the mode; an `EventBinder` usually binds remote-controller events to these IDs. The CMD events `CMD_EVENT_START_CTRL` and `CMD_EVENT_LOST_CTRL` both switch to `SET_MODE_RELAX`.
+`GetEvent()` returns a `LibXR::Event` on which the four values of the global enum `DoubleyawEvent` are registered: `SET_MODE_RELAX`, `SET_MODE_COMMON`, `SET_MODE_AUTOPATROL` and `SET_MODE_LOW_SENSITIVITY`. Activating the corresponding event ID switches the mode; an `EventBinder` usually binds remote-controller events to these IDs. The CMD events `CMD_EVENT_START_CTRL` and `CMD_EVENT_LOST_CTRL` both switch to `SET_MODE_RELAX`.
 
 - `SET_MODE_RELAX`: disables the motors, clears the targets and resets the PIDs; while it is active both axis motors are `Relax()`ed.
 - Other modes: on entry, the current attitude becomes the target and the PIDs are reset; switching between `SET_MODE_COMMON` and `SET_MODE_LOW_SENSITIVITY` keeps the current target and PID state.
@@ -47,7 +47,7 @@ The target depends on the CMD control mode:
 ## 3. 构造接口 / Constructor
 
 ```cpp
-Gimbal(CMD& cmd,
+Doubleyaw(CMD& cmd,
        Motor& motor_pit,
        Motor& motor_yaw,
        Referee* referee,
@@ -126,13 +126,13 @@ The subscribed Topic names match the names used by the publishing instances: `gi
 
 ## 5. 配置示例 / Configuration Example
 
-`xrobot instance add QDU-Robomaster/Gimbal` 写入的实例，依赖填写为其他模块实例的 id，参数取自 bsp-dev-c 的 `User/RobotConfig/omni_infantry_3.yaml`：
+`xrobot instance add Kevin79111/Doubleyaw` 写入的实例，依赖填写为其他模块实例的 id，参数取自 bsp-dev-c 的 `User/RobotConfig/omni_infantry_3.yaml`：
 
-An instance written by `xrobot instance add QDU-Robomaster/Gimbal`, with the dependencies set to the ids of other Module instances and the parameters taken from `User/RobotConfig/omni_infantry_3.yaml` of bsp-dev-c:
+An instance written by `xrobot instance add Kevin79111/Doubleyaw`, with the dependencies set to the ids of other Module instances and the parameters taken from `User/RobotConfig/omni_infantry_3.yaml` of bsp-dev-c:
 
 ```yaml
 modules:
-  - module: QDU-Robomaster/Gimbal
+  - module: Kevin79111/Doubleyaw
     id: gimbal
     args:
       - cmd: cmd

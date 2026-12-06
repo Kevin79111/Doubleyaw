@@ -65,13 +65,13 @@ double_yaw_lqr_design
 
 ```matlab
 % 在 MATLAB 中运行
-cd('/path/to/Gimbal/tools')
+cd('/path/to/Doubleyaw/tools')
 double_yaw_lqr_design
 ```
 
-### Step 2: 更新 Gimbal.hpp
+### Step 2: 更新 Doubleyaw.hpp
 
-复制 MATLAB 输出的增益矩阵到 `Gimbal.hpp` Line 549-552：
+复制 MATLAB 输出的增益矩阵到 `Doubleyaw.hpp` Line 549-552：
 
 ```cpp
 static constexpr float YAW_LQR_K[2][4] = {
@@ -82,7 +82,7 @@ static constexpr float YAW_LQR_K[2][4] = {
 
 ### Step 3: 启用 LQR
 
-修改 `Gimbal.hpp` Line 543：
+修改 `Doubleyaw.hpp` Line 543：
 
 ```cpp
 #define USE_YAW_LQR 1  // 从 0 改为 1
@@ -139,7 +139,7 @@ r2 = 0.1;   % 小轴力矩代价   ↑ 减小输出
 ### 切换版本
 
 ```bash
-cd /path/to/Gimbal
+cd /path/to/Doubleyaw
 
 # 切换到 LQR
 git checkout <lqr-commit-hash> -- Gimbal.hpp
