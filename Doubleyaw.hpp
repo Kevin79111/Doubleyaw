@@ -2,7 +2,7 @@
 
 // clang-format off
 /* === MODULE MANIFEST V2 ===
-module_description: 双 Yaw 云台 LQR 控制 / Dual-yaw gimbal LQR control
+module_description: Pitch 串级 PID 与双 Yaw LQR / Cascaded pitch PID and dual-yaw LQR
 depends:
 - id: QDU-Robomaster/CMD
   ref: same-or-dev
@@ -11,6 +11,8 @@ depends:
 === END MANIFEST === */
 // clang-format on
 
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <initializer_list>
 
@@ -19,6 +21,7 @@ depends:
 #include "cycle_value.hpp"
 #include "event.hpp"
 #include "libxr_time.hpp"
+#include "pid.hpp"
 #include "thread.hpp"
 #include "timebase.hpp"
 #include "topic.hpp"
@@ -44,6 +47,17 @@ class Doubleyaw
     LibXR::Thread::Priority thread_priority;
     const char* euler_topic_name;
     const char* gimbal_cmd_topic_name;
+    LibXR::PID<float>::Param pid_pit_angle{};
+    LibXR::PID<float>::Param pid_pit_omega{};
+    float pit_max_angle = 0.0f;
+    float pit_min_angle = 0.0f;
+    float pit_lc = 0.0f;
+    float pit_theta = 0.0f;
+    float j_pit = 0.0f;
+    float patrol_range = 0.0f;
+    float patrol_omega = 0.0f;
+    bool reverse_flag = false;  ///< True when the pitch encoder and Euler angle agree.
+    const char* gyro_topic_name = "gimbal_gyro";
   };
 
   struct TestData
@@ -54,7 +68,7 @@ class Doubleyaw
     float state_e0 = 0.0f;  ///< End-effector yaw error (rad).
     float state_e1 = 0.0f;  ///< Small-yaw centering error (rad).
     float state_e2 = 0.0f;  ///< Big-yaw angular velocity (rad/s).
-    float state_e3 = 0.0f;  ///< Small-yaw relative angular velocity (rad/s).
+    float state_e3 = 0.0f;  ///< End-effector angular velocity from gyro Z (rad/s).
   };
 
   Doubleyaw(CMD& cmd, Motor& motor_pit, Motor& motor_yaw_small, Motor& motor_yaw_big,
@@ -66,7 +80,18 @@ class Doubleyaw
         pit_zero_(param.pit_zero),
         yaw_zero_(param.yaw_zero),
         euler_topic_name_(param.euler_topic_name),
-        gimbal_cmd_topic_name_(param.gimbal_cmd_topic_name)
+        gimbal_cmd_topic_name_(param.gimbal_cmd_topic_name),
+        pid_pit_angle_(param.pid_pit_angle),
+        pid_pit_omega_(param.pid_pit_omega),
+        pit_max_angle_(param.pit_max_angle),
+        pit_min_angle_(param.pit_min_angle),
+        pit_lc_(param.pit_lc),
+        pit_theta_(param.pit_theta),
+        j_pit_(param.j_pit),
+        patrol_range_(param.patrol_range),
+        patrol_omega_(param.patrol_omega),
+        pitch_direction_(param.reverse_flag ? 1.0f : -1.0f),
+        gyro_topic_name_(param.gyro_topic_name)
   {
     auto relax = LibXR::Callback<uint32_t>::Create(
         [](bool, Doubleyaw* gimbal, uint32_t)
@@ -97,11 +122,15 @@ class Doubleyaw
   static constexpr float GIMBAL_MAX_SPEED = static_cast<float>(LibXR::TWO_PI) * 2.0f;
   static constexpr float PATROL_YAW_SPEED = 1.0f;
 
-  // E = [yaw tracking error, small-yaw centering error, big/small rates].
+  // E = [yaw tracking error, small-yaw centering error, big-yaw rate, gyro Z].
+  // tools/double_yaw_lqr_design.m constrains K[1][1] to zero so the centering
+  // error acts directly on the big motor.
   // Motor command signs differ: tau_big = -K[0]*E, tau_small = K[1]*E.
   static constexpr float YAW_LQR_K[2][4] = {
-      {-2.323522284372f, 1.670914842812f, -0.407588133233f, -0.007704269326f},
-      {-3.794733168019f, -3.469803428231f, -0.139527651006f, -0.494362137840f},
+      {-2.474507469979f, 2.772854935500f, -0.393431411154f,
+       -0.069884520571f},  // K[0]: tau_big = -K[0]*E
+      {-3.132185766731f, 0.000000000000f, -0.098175909747f,
+       -0.233227420622f},  // K[1]: tau_small = +K[1]*E
   };
 
   static void ThreadFunc(Doubleyaw* gimbal)
@@ -110,8 +139,11 @@ class Doubleyaw
         gimbal->gimbal_cmd_topic_name_);
     LibXR::Topic::ASyncSubscriber<LibXR::EulerAngle<float>> euler_suber(
         gimbal->euler_topic_name_);
+    LibXR::Topic::ASyncSubscriber<Eigen::Matrix<float, 3, 1>> gyro_suber(
+        gimbal->gyro_topic_name_);
     cmd_suber.StartWaiting();
     euler_suber.StartWaiting();
+    gyro_suber.StartWaiting();
 
     auto last_update = LibXR::Timebase::GetMicroseconds();
     while (true)
@@ -123,13 +155,23 @@ class Doubleyaw
       }
       if (euler_suber.Available())
       {
-        gimbal->yaw_ = euler_suber.GetData().Yaw();
+        const auto EULER = euler_suber.GetData();
+        gimbal->yaw_ = EULER.Yaw();
+        gimbal->pitch_ = -EULER.Pitch();
         euler_suber.StartWaiting();
+      }
+
+      if (gyro_suber.Available())
+      {
+        const auto GYRO = gyro_suber.GetData();
+        gimbal->pitch_omega_ = -GYRO.y();
+        gimbal->yaw_omega_ = GYRO.z();
+        gyro_suber.StartWaiting();
       }
 
       const float DT = gimbal->Update(last_update);
       gimbal->ParseCMD(DT);
-      gimbal->Control();
+      gimbal->Control(DT);
       LibXR::Thread::Sleep(2);
     }
   }
@@ -156,6 +198,8 @@ class Doubleyaw
 
   void ParseCMD(float dt)
   {
+    target_pit_dot_ = 0.0f;
+    target_pit_ddot_ = 0.0f;
     if (current_mode_ == DoubleyawEvent::SET_MODE_ZERO)
     {
       target_yaw_cmd_ = yaw_zero_;
@@ -165,18 +209,26 @@ class Doubleyaw
       const float SCALE =
           current_mode_ == DoubleyawEvent::SET_MODE_LOW_SENSITIVITY ? 0.1f : 1.0f;
       target_yaw_cmd_ += cmd_data_.yaw * dt * GIMBAL_MAX_SPEED * SCALE;
+      target_pit_cmd_ += cmd_data_.pit * dt * GIMBAL_MAX_SPEED * SCALE;
     }
     else if (cmd_.GetAIGimbalStatus())
     {
       target_yaw_cmd_ = cmd_data_.yaw;
+      target_pit_cmd_ = cmd_data_.pit;
+      target_pit_dot_ = cmd_data_.pit_dot;
+      target_pit_ddot_ = cmd_data_.pit_ddot;
     }
     else if (current_mode_ == DoubleyawEvent::SET_MODE_AUTOPATROL)
     {
+      const auto ELAPSED_MS = LibXR::Timebase::GetMilliseconds() - patrol_start_time_;
+      target_pit_cmd_ -= patrol_range_ * (2.0f / static_cast<float>(M_PI)) *
+                         std::asin(std::sin(patrol_omega_ * ELAPSED_MS)) / 1000.0f;
       target_yaw_cmd_ += PATROL_YAW_SPEED * dt;
     }
     else
     {
       target_yaw_cmd_ -= cmd_data_.yaw * dt * GIMBAL_MAX_SPEED;
+      target_pit_cmd_ += cmd_data_.pit * dt * GIMBAL_MAX_SPEED;
     }
   }
 
@@ -186,7 +238,7 @@ class Doubleyaw
         LibXR::CycleValue<float>(yaw_) - target_yaw_cmd_,
         abs_angle_yaw_,
         -motor_yaw_big_feedback_.omega,
-        motor_yaw_small_feedback_.omega,
+        yaw_omega_,
     };
     const auto DOT = [&E](const float (&gain)[4])
     { return gain[0] * E[0] + gain[1] * E[1] + gain[2] * E[2] + gain[3] * E[3]; };
@@ -226,7 +278,38 @@ class Doubleyaw
     motor_yaw_big_.Disable();
   }
 
-  void Control()
+  void LimitPitch()
+  {
+    if (pit_min_angle_ == 0.0f && pit_max_angle_ == 0.0f)
+    {
+      return;
+    }
+
+    const float ENCODER = motor_pit_feedback_.abs_angle;
+    const float MIN_BOUND =
+        pitch_ + (LibXR::CycleValue<float>(pit_min_angle_) - ENCODER) / pitch_direction_;
+    const float MAX_BOUND =
+        pitch_ + (LibXR::CycleValue<float>(pit_max_angle_) - ENCODER) / pitch_direction_;
+    target_pit_cmd_ = std::clamp(target_pit_cmd_, std::min(MIN_BOUND, MAX_BOUND),
+                                 std::max(MIN_BOUND, MAX_BOUND));
+  }
+
+  float SolvePitch(float dt)
+  {
+    const float PIT_ERROR = target_pit_cmd_ - pitch_;
+    const float TARGET_OMEGA =
+        pid_pit_angle_.Calculate(PIT_ERROR, 0.0f, dt) + target_pit_dot_;
+    const float INERTIA_TORQUE =
+        (dt > 0.0f ? j_pit_ * (TARGET_OMEGA - last_pit_omega_) / dt : 0.0f) +
+        j_pit_ * target_pit_ddot_;
+    const float GRAVITY_TORQUE = -pit_lc_ * std::sin(pitch_ + pit_theta_);
+    const float FEEDBACK_TORQUE =
+        pid_pit_omega_.Calculate(TARGET_OMEGA, pitch_omega_, dt);
+    last_pit_omega_ = TARGET_OMEGA;
+    return INERTIA_TORQUE + FEEDBACK_TORQUE + GRAVITY_TORQUE;
+  }
+
+  void Control(float dt)
   {
     // Keep diagnostics available in RELAX without sending either yaw torque.
     float tau_big = 0.0f;
@@ -244,8 +327,8 @@ class Doubleyaw
     }
     else
     {
-      // This product does not run a pitch closed loop.
-      SendTorque(motor_pit_, motor_pit_feedback_, 0.0f);
+      LimitPitch();
+      SendTorque(motor_pit_, motor_pit_feedback_, SolvePitch(dt));
     }
     SendTorque(motor_yaw_small_, motor_yaw_small_feedback_, tau_small);
     SendTorque(motor_yaw_big_, motor_yaw_big_feedback_, tau_big);
@@ -267,19 +350,30 @@ class Doubleyaw
       return;
     }
 
+    pid_pit_angle_.Reset();
+    pid_pit_omega_.Reset();
+    last_pit_omega_ = 0.0f;
+    target_pit_dot_ = 0.0f;
+    target_pit_ddot_ = 0.0f;
+
     switch (current_mode_)
     {
       case DoubleyawEvent::SET_MODE_RELAX:
         DisableMotors();
         target_yaw_cmd_ = 0.0f;
+        target_pit_cmd_ = 0.0f;
         break;
       case DoubleyawEvent::SET_MODE_ZERO:
         target_yaw_cmd_ = yaw_zero_;
+        target_pit_cmd_ = 0.0f;
         break;
-      case DoubleyawEvent::SET_MODE_COMMON:
       case DoubleyawEvent::SET_MODE_AUTOPATROL:
+        patrol_start_time_ = LibXR::Timebase::GetMilliseconds();
+        [[fallthrough]];
+      case DoubleyawEvent::SET_MODE_COMMON:
       case DoubleyawEvent::SET_MODE_LOW_SENSITIVITY:
         target_yaw_cmd_ = yaw_;
+        target_pit_cmd_ = pitch_;
         break;
     }
   }
@@ -296,6 +390,17 @@ class Doubleyaw
   const LibXR::CycleValue<float> yaw_zero_;
   const char* euler_topic_name_;
   const char* gimbal_cmd_topic_name_;
+  LibXR::PID<float> pid_pit_angle_;
+  LibXR::PID<float> pid_pit_omega_;
+  const float pit_max_angle_;
+  const float pit_min_angle_;
+  const float pit_lc_;
+  const float pit_theta_;
+  const float j_pit_;
+  const float patrol_range_;
+  const float patrol_omega_;
+  const float pitch_direction_;
+  const char* gyro_topic_name_;
   LibXR::Topic topic_yaw_angle_ = LibXR::Topic::CreateTopic<float>("yawmotor_angle");
   LibXR::Topic topic_pit_angle_ = LibXR::Topic::CreateTopic<float>("pitchmotor_angle");
   LibXR::Event gimbal_event_;
@@ -304,6 +409,14 @@ class Doubleyaw
 
   CMD::GimbalCMD cmd_data_{};
   float yaw_ = 0.0f;
+  float pitch_ = 0.0f;
+  float yaw_omega_ = 0.0f;
+  float pitch_omega_ = 0.0f;
+  float target_pit_cmd_ = 0.0f;
+  float target_pit_dot_ = 0.0f;
+  float target_pit_ddot_ = 0.0f;
+  float last_pit_omega_ = 0.0f;
+  LibXR::MillisecondTimestamp patrol_start_time_ = 0.0f;
   LibXR::CycleValue<float> target_yaw_cmd_ = 0.0f;
   float abs_angle_yaw_ = 0.0f;
   TestData test_data_{};
