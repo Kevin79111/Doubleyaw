@@ -8,8 +8,9 @@
 % State vector definition (Scheme B): E = [actual - target]
 %   E(1) = psi - psi_target：末端yaw角误差 (rad)
 %   E(2) = qs：小轴关节角（相对大轴，target=0回中）(rad)
-%   E(3) = qb_dot：大轴角速度 (rad/s)
-%   E(4) = qs_dot：小轴相对角速度 (rad/s)
+%   E(3) = qb_dot：大轴角速度 (rad/s)，代码中为 -motor_yaw_big_feedback_.omega
+%   E(4) = psi_dot：末端（小轴）绝对角速度 (rad/s)，代码中为 gyro_data_.z()（正值→Euler增大）
+%          陀螺仪测的是 qb_dot + qs_dot，不再是小轴相对角速度
 %
 % 控制输入：u = [tau_b, tau_s]^T (N·m)
 %
@@ -29,9 +30,8 @@ clear; clc; close all;
 %% ========== 物理参数 ==========
 
 % 惯量参数（从 Gimbal.hpp）
-J_s = 0.005505765;  % 小轴转动惯量 (kg·m^2)
-J_b = 0.026494235;  % 大轴转动惯量 (kg·m^2)
-
+J_s = 0.005005765;  % 小轴转动惯量 (kg·m^2)
+J_b = 0.02002;  % 大轴转动惯量 (kg·m^2)
 % 控制周期
 T = 0.002;  % 2ms 控制周期 (s)
 
@@ -45,11 +45,23 @@ fprintf('\n');
 
 % 状态方程: E_dot = A * E + B * u
 %
-% 推导（方案B：E = actual - target，target固定）：
-%   E(1)_dot = psi_dot - 0 = qb_dot + qs_dot
-%   E(2)_dot = qs_dot - 0 = qs_dot
-%   E(3)_dot = qb_ddot = -tau_b / J_b  （取反！因为代码中 tau_big = -K[0]*E）
-%   E(4)_dot = qs_ddot = -tau_s / J_s  （取反！因为代码中 tau_small = +K[1]*E）
+% 推导（方案B：E = actual - target，target固定；E(4) 为陀螺仪测得的末端绝对角速度）：
+%   E(1)_dot = psi_dot                    = E(4)
+%   E(2)_dot = qs_dot = psi_dot - qb_dot  = E(4) - E(3)
+%   E(3)_dot = qb_ddot  = (tau_b - tau_s) / J_b   （小轴电机反作用力矩作用在大轴上）
+%   E(4)_dot = psi_ddot = tau_s / J_s             （末端只受小轴电机力矩）
+%   其中 tau_b、tau_s 是物理力矩（正值使 Euler 增大）；
+%   J_s 为末端（小轴及其负载）惯量，J_b 为不含末端的大轴惯量。
+%
+% 代码力矩与物理力矩的关系（物理映射：大yaw负力矩→Euler增大，小yaw正力矩→Euler增大）：
+%   tau_b = -tau_big,  tau_s = +tau_small
+%
+% dlqr 的输入 u_design 满足 u_design = -K*E，而代码中：
+%   tau_big   = -K[0]*E = u_design(1)   →  tau_b = -u_design(1)
+%   tau_small = +K[1]*E = -u_design(2)  →  tau_s = -u_design(2)
+% 代入得：
+%   E(3)_dot = (-u1 + u2) / J_b
+%   E(4)_dot = -u2 / J_s
 %
 % 注意：实际代码中控制律（Gimbal.hpp Line 773-774）：
 %       tau_big   = -K[0]*E    （负反馈）
@@ -67,23 +79,23 @@ fprintf('\n');
 %       所以 u_small ≠ tau_small，需要 B_small = -1/J_s 使得 -(-K[1]*E) = +K[1]*E
 %
 % 矩阵形式（设计系统）：
-%   | psi_dot  |   | 0  0  1   1 |   | psi  |   | 0         0    |
-%   | qs_dot   | = | 0  0  0   1 | * | qs   | + |-1/J_b     0    | * u_design
-%   | qb_ddot  |   | 0  0  0   0 |   | qb_d |   | 0        -1/J_s|
-%   | qs_ddot  |   | 0  0  0   0 |   | qs_d |   |
+%   | psi_dot   |   | 0  0  0  1 |   | psi    |   |  0        0     |
+%   | qs_dot    | = | 0  0 -1  1 | * | qs     | + |  0        0     | * u_design
+%   | qb_ddot   |   | 0  0  0  0 |   | qb_d   |   | -1/J_b    1/J_b |
+%   | psi_ddot  |   | 0  0  0  0 |   | psi_d  |   |  0       -1/J_s |
 
 A_c = [
-    0, 0, 1, 1;
-    0, 0, 0, 1;
-    0, 0, 0, 0;
-    0, 0, 0, 0
+    0, 0,  0, 1;
+    0, 0, -1, 1;
+    0, 0,  0, 0;
+    0, 0,  0, 0
 ];
 
 B_c = [
     0,         0;
     0,         0;
-   -1/J_b,     0;      % 大轴取反（原来是 1/J_b）
-    0,       -1/J_s
+   -1/J_b,     1/J_b;  % 大轴：自身力矩 + 小轴电机反作用力矩
+    0,        -1/J_s   % 末端：只受小轴电机力矩
 ];
 
 fprintf('=== 连续时间系统矩阵 ===\n');
@@ -132,12 +144,12 @@ disp(B_d);
 %   r2：小轴力矩代价
 
 % 推荐起点（平衡方案）
-q1 = 200;   % 末端角误差权重
-q2 = 130;    % 小轴回中权重
-q3 = 1;     % 大轴角速度权重
-q4 = 1;     % 小轴角速度权重
-r1 = 20;   % 大轴力矩代价
-r2 = 5;   % 小轴力矩代价
+q1 = 150;   % 末端角误差权重
+q2 = 80;    % 小轴回中权重
+q3 = 0.1;     % 大轴角速度权重
+q4 = 0.005;     % 小轴角速度权重
+r1 = 10;   % 大轴力矩代价
+r2 = 10;   % 小轴力矩代价
 
 Q = diag([q1, q2, q3, q4]);
 R = diag([r1, r2]);
@@ -158,7 +170,63 @@ fprintf('\n');
 % 因为 B矩阵中大轴正常、小轴取反，所以：
 %   K[0] = K_design(1,:)    （大轴，负反馈）
 %   K[1] = K_design(2,:)    （小轴，正反馈）
-K = K_design;
+K_free = K_design;
+
+%% ========== 结构约束：小轴回中增益 K(2,2) = 0 ==========
+%
+% 目的：小轴回中误差 E(2) 只进入大轴力矩，不直接进入小轴力矩。
+% 直接把 dlqr 结果的 K(2,2) 置 0 会破坏其余增益的配合，所以在约束
+% K(2,2)=0 下重新优化其余 7 个增益：
+%   min J(K) = trace(P*X0),  P = F'*P*F + Q + K'*R*K,  F = A_d - B_d*K
+% 梯度：dJ/dK = 2*((R + B_d'*P*B_d)*K - B_d'*P*A_d)*L,  L = F*L*F' + X0
+% 用 BFGS 求解，初值取 dlqr 结果把 K(2,2) 置 0 之后的增益。
+
+X0 = eye(4);                       % 初始误差协方差（各状态等权）
+free_idx = setdiff(1:8, sub2ind([2 4], 2, 2));  % K(:) 按列展开，去掉 K(2,2)
+lqr_cost = @(k) constrained_lqr_cost(k, free_idx, A_d, B_d, Q, R, X0);
+
+k = K_free(free_idx).';
+[J, g] = lqr_cost(k);
+H = eye(numel(k)) * 1e-6;
+for iter = 1:3000
+    d = -H * g;
+    if g' * d >= 0
+        H = eye(numel(k)) * 1e-6;
+        d = -H * g;
+    end
+    a = 1;
+    while true
+        k_new = k + a * d;
+        [J_new, g_new] = lqr_cost(k_new);
+        if J_new <= J + 1e-4 * a * (g' * d) || a < 1e-20
+            break;
+        end
+        a = a / 2;
+    end
+    s = k_new - k;
+    y = g_new - g;
+    k = k_new; J = J_new; g = g_new;
+    sy = s' * y;
+    if sy > 1e-30
+        Hy = H * y;
+        H = H + (sy + y' * Hy) * (s * s') / sy^2 - (Hy * s' + s * Hy') / sy;
+    end
+    if max(abs(g)) < 1e-8
+        break;
+    end
+end
+
+K = zeros(2, 4);
+K(free_idx) = k;
+
+J_free = trace(dlyap((A_d - B_d*K_free)', Q + K_free'*R*K_free) * X0);
+e = eig(A_d - B_d * K);
+
+fprintf('=== 无约束 dlqr 增益（参考）===\n');
+disp(K_free);
+fprintf('=== 约束 K(2,2)=0 后的增益 ===\n');
+fprintf('BFGS 迭代 %d 次，max|grad| = %.2e\n', iter, max(abs(g)));
+fprintf('代价 J: 无约束 %.4f, 约束后 %.4f (+%.2f%%)\n', J_free, J, 100 * (J / J_free - 1));
 
 fprintf('=== LQR 增益矩阵 K（实际物理控制律）===\n');
 fprintf('控制律：tau_big = -K[0]*E, tau_small = +K[1]*E\n');
@@ -192,9 +260,9 @@ fprintf('    {%.12ff, %.12ff, %.12ff, %.12ff},  // K[1]: tau_small = +K[1]*E\n',
 fprintf('};\n\n');
 
 fprintf('// 控制律验证（匹配 Gimbal.hpp Line 773-774）:\n');
-fprintf('// tau_big   = -(%.3f*e_psi + %.3f*e_qs + %.3f*qb_dot + %.3f*qs_dot)\n', ...
+fprintf('// tau_big   = -(%.3f*e_psi + %.3f*e_qs + %.3f*qb_dot + %.3f*psi_dot)\n', ...
     K(1,1), K(1,2), K(1,3), K(1,4));
-fprintf('// tau_small = +(%.3f*e_psi + %.3f*e_qs + %.3f*qb_dot + %.3f*qs_dot)\n', ...
+fprintf('// tau_small = +(%.3f*e_psi + %.3f*e_qs + %.3f*qb_dot + %.3f*psi_dot)\n', ...
     K(2,1), K(2,2), K(2,3), K(2,4));
 fprintf('\n');
 
@@ -238,3 +306,22 @@ fprintf('1. 复制上面的 YAW_LQR_K 矩阵到 Gimbal.hpp\n');
 fprintf('2. 修改 USE_YAW_LQR 为 1\n');
 fprintf('3. 编译并测试\n');
 fprintf('4. 参考 LQR_USAGE_GUIDE.md 进行测试\n');
+
+%% ========== 局部函数 ==========
+
+function [J, grad] = constrained_lqr_cost(k, free_idx, A_d, B_d, Q, R, X0)
+% 约束 LQR 代价及梯度；闭环不稳定时返回 Inf
+K = zeros(size(B_d, 2), size(A_d, 1));
+K(free_idx) = k;
+F = A_d - B_d * K;
+if max(abs(eig(F))) >= 1
+    J = Inf;
+    grad = zeros(size(k));
+    return;
+end
+P = dlyap(F', Q + K' * R * K);
+L = dlyap(F, X0);
+J = trace(P * X0);
+G = 2 * ((R + B_d' * P * B_d) * K - B_d' * P * A_d) * L;
+grad = G(free_idx).';
+end
