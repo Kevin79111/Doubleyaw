@@ -47,7 +47,7 @@ The target depends on the CMD control mode:
 ## 3. 构造接口 / Constructor
 
 ```cpp
-Gimbal(CMD& cmd,
+Doubleyaw(CMD& cmd,
        Motor& motor_pit,
        Motor& motor_yaw,
        Referee* referee,

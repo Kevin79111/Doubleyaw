@@ -2,7 +2,7 @@
 
 // clang-format off
 /* === MODULE MANIFEST V2 ===
-module_description: 云台控制模块：pitch / yaw 两轴的角度环与角速度环闭环控制 / Gimbal control Module with cascaded angle and angular-velocity loops on the pitch and yaw axes
+module_description: 云台控制模块：pitch / yaw 两轴的角度环与角速度环闭环控制 / Doubleyaw control Module with cascaded angle and angular-velocity loops on the pitch and yaw axes
 depends:
 - id: QDU-Robomaster/CMD
   ref: same-or-dev
@@ -43,7 +43,7 @@ static constexpr float GIMBAL_MAX_SPEED = static_cast<float>(LibXR::TWO_PI) * 2.
 
 /**
  * @brief 云台模式事件。
- *        Gimbal mode events.
+ *        Doubleyaw mode events.
  */
 enum class GimbalEvent : uint8_t
 {
@@ -60,10 +60,10 @@ enum class GimbalEvent : uint8_t
 
 /**
  * @brief 云台控制模块：pitch / yaw 两轴的角度环与角速度环闭环控制。
- *        Gimbal control Module with cascaded angle and angular-velocity loops on the
+ *        Doubleyaw control Module with cascaded angle and angular-velocity loops on the
  *        pitch and yaw axes.
  */
-class Gimbal
+class Doubleyaw
 {
  public:
   /**
@@ -88,7 +88,7 @@ class Gimbal
 
   /**
    * @brief 云台配置参数。
-   *        Gimbal configuration parameters.
+   *        Doubleyaw configuration parameters.
    */
   struct Param
   {
@@ -142,8 +142,8 @@ class Gimbal
   };
 
   /**
-   * @brief 构造 Gimbal，创建控制线程并注册模式事件。
-   *        Construct Gimbal, create the control thread and register the mode events.
+   * @brief 构造 Doubleyaw，创建控制线程并注册模式事件。
+   *        Construct Doubleyaw, create the control thread and register the mode events.
    *
    * @param cmd 命令模块实例。
    *            Command Module instance.
@@ -158,7 +158,7 @@ class Gimbal
    * @param param 配置参数。
    *              Configuration parameters.
    */
-  Gimbal(CMD& cmd, Motor& motor_pit, Motor& motor_yaw, Referee* referee,
+  Doubleyaw(CMD& cmd, Motor& motor_pit, Motor& motor_yaw, Referee* referee,
          Motor* motor_yaw_big, const Param& param)
       : cmd_(cmd),
         pid_yaw_angle_(param.pid_yaw_angle),
@@ -192,7 +192,7 @@ class Gimbal
     thread_.Create(this, ThreadFunc, "GimbalThread", param.task_stack_depth,
                    param.thread_priority);
     auto lost_ctrl_callback = LibXR::Callback<uint32_t>::Create(
-        [](bool in_isr, Gimbal* gimbal, uint32_t event_id)
+        [](bool in_isr, Doubleyaw* gimbal, uint32_t event_id)
         {
           UNUSED(in_isr);
           UNUSED(event_id);
@@ -201,7 +201,7 @@ class Gimbal
         this);
 
     auto start_ctrl_callback = LibXR::Callback<uint32_t>::Create(
-        [](bool in_isr, Gimbal* gimbal, uint32_t event_id)
+        [](bool in_isr, Doubleyaw* gimbal, uint32_t event_id)
         {
           UNUSED(in_isr);
           UNUSED(event_id);
@@ -210,7 +210,7 @@ class Gimbal
         this);
 
     auto callback = LibXR::Callback<uint32_t>::Create(
-        [](bool in_isr, Gimbal* gimbal, uint32_t event_id)
+        [](bool in_isr, Doubleyaw* gimbal, uint32_t event_id)
         {
           UNUSED(in_isr);
           gimbal->SetMode(static_cast<GimbalEvent>(event_id));
@@ -228,7 +228,7 @@ class Gimbal
     gimbal_event_.Register(static_cast<uint32_t>(GimbalEvent::SET_MODE_ZERO), callback);
   };
 
-  Gimbal(CMD& cmd, Motor& motor_pit, Motor& motor_yaw, Referee* referee,
+  Doubleyaw(CMD& cmd, Motor& motor_pit, Motor& motor_yaw, Referee* referee,
          const Param& param = {.task_stack_depth = 2048,
                                .pid_yaw_angle = {.k = 0.0f,
                                                  .p = 0.0f,
@@ -288,7 +288,7 @@ class Gimbal
                                .euler_topic_name = "gimbal_euler",
                                .gyro_topic_name = "gimbal_gyro",
                                .gimbal_cmd_topic_name = "gimbal_cmd"})
-      : Gimbal(cmd, motor_pit, motor_yaw, referee, nullptr, param)
+      : Doubleyaw(cmd, motor_pit, motor_yaw, referee, nullptr, param)
   {
   }
 
@@ -297,10 +297,10 @@ class Gimbal
    * Control。 Control thread function: subscribes to the command, attitude and angular
    *        velocity Topics and runs Update, ParseCMD and Control every 2 ms.
    *
-   * @param gimbal Gimbal 实例指针。
-   *               Pointer to the Gimbal instance.
+   * @param gimbal Doubleyaw 实例指针。
+   *               Pointer to the Doubleyaw instance.
    */
-  static void ThreadFunc(Gimbal* gimbal)
+  static void ThreadFunc(Doubleyaw* gimbal)
   {
     LibXR::Topic::ASyncSubscriber<CMD::GimbalCMD> cmd_suber(
         gimbal->gimbal_cmd_topic_name_);

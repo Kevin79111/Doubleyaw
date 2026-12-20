@@ -14,11 +14,11 @@
 %
 % 控制输入：u = [tau_b, tau_s]^T (N·m)
 %
-% 控制律（匹配 Gimbal.hpp Line 772-773）：
+% 控制律（匹配 Doubleyaw.hpp Line 772-773）：
 %   tau_big   = -K[0] * E  （负反馈）
 %   tau_small = +K[1] * E  （正反馈，因电机物理方向相反）
 %
-% 物理映射（Gimbal.hpp Line 588-590）：
+% 物理映射（Doubleyaw.hpp Line 588-590）：
 %   Small yaw: positive torque → Euler angle increases
 %   Big yaw:   negative torque → Euler angle increases
 %
@@ -29,7 +29,7 @@ clear; clc; close all;
 
 %% ========== 物理参数 ==========
 
-% 惯量参数（从 Gimbal.hpp）
+% 惯量参数（从 Doubleyaw.hpp）
 J_s = 0.005005765;  % 小轴转动惯量 (kg·m^2)
 J_b = 0.02002;  % 大轴转动惯量 (kg·m^2)
 % 控制周期
@@ -63,7 +63,7 @@ fprintf('\n');
 %   E(3)_dot = (-u1 + u2) / J_b
 %   E(4)_dot = -u2 / J_s
 %
-% 注意：实际代码中控制律（Gimbal.hpp Line 773-774）：
+% 注意：实际代码中控制律（Doubleyaw.hpp Line 773-774）：
 %       tau_big   = -K[0]*E    （负反馈）
 %       tau_small = +K[1]*E    （正反馈）
 %
@@ -250,8 +250,8 @@ fprintf('\n');
 
 %% ========== 输出C++格式 ==========
 
-fprintf('===== 复制以下内容到 Gimbal.hpp =====\n\n');
-fprintf('// 替换 Gimbal.hpp YAW_LQR_K 定义\n');
+fprintf('===== 复制以下内容到 Doubleyaw.hpp =====\n\n');
+fprintf('// 替换 Doubleyaw.hpp YAW_LQR_K 定义\n');
 fprintf('static constexpr float YAW_LQR_K[2][4] = {\n');
 fprintf('    {%.12ff, %.12ff, %.12ff, %.12ff},  // K[0]: tau_big = -K[0]*E\n', ...
     K(1,1), K(1,2), K(1,3), K(1,4));
@@ -259,7 +259,7 @@ fprintf('    {%.12ff, %.12ff, %.12ff, %.12ff},  // K[1]: tau_small = +K[1]*E\n',
     K(2,1), K(2,2), K(2,3), K(2,4));
 fprintf('};\n\n');
 
-fprintf('// 控制律验证（匹配 Gimbal.hpp Line 773-774）:\n');
+fprintf('// 控制律验证（匹配 Doubleyaw.hpp Line 773-774）:\n');
 fprintf('// tau_big   = -(%.3f*e_psi + %.3f*e_qs + %.3f*qb_dot + %.3f*psi_dot)\n', ...
     K(1,1), K(1,2), K(1,3), K(1,4));
 fprintf('// tau_small = +(%.3f*e_psi + %.3f*e_qs + %.3f*qb_dot + %.3f*psi_dot)\n', ...
@@ -302,7 +302,7 @@ fprintf('\n');
 
 fprintf('===== 完成 =====\n');
 fprintf('脚本执行完成。请按照以下步骤继续：\n');
-fprintf('1. 复制上面的 YAW_LQR_K 矩阵到 Gimbal.hpp\n');
+fprintf('1. 复制上面的 YAW_LQR_K 矩阵到 Doubleyaw.hpp\n');
 fprintf('2. 修改 USE_YAW_LQR 为 1\n');
 fprintf('3. 编译并测试\n');
 fprintf('4. 参考 LQR_USAGE_GUIDE.md 进行测试\n');

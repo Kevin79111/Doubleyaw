@@ -9,9 +9,9 @@
 |------|---------|------|
 | `tools/double_yaw_lqr_design.m` | MATLAB离线增益计算脚本 | ✅ 完成 |
 | `tools/SIGN_CONVENTION.md` | 符号约定文档 | ✅ 完成 |
-| `Modules/QDU-Robomaster/Gimbal/Gimbal.hpp` | LQR控制器实现 | ✅ 完成 |
+| `Modules/QDU-Robomaster/Gimbal/Doubleyaw.hpp` | LQR控制器实现 | ✅ 完成 |
 
-### 2. 代码修改详情（Gimbal.hpp）
+### 2. 代码修改详情（Doubleyaw.hpp）
 
 #### ① 增益矩阵和编译开关（Line 543-574）
 ```cpp
@@ -91,11 +91,11 @@ static constexpr float YAW_LQR_K[2][4] = {
 };
 ```
 
-**粘贴到 Gimbal.hpp（替换 Line 549-552 的占位值）**
+**粘贴到 Doubleyaw.hpp（替换 Line 549-552 的占位值）**
 
 ### 步骤3: 启用LQR控制
 
-修改 `Gimbal.hpp` Line 543：
+修改 `Doubleyaw.hpp` Line 543：
 ```cpp
 #define USE_YAW_LQR 1  // 改为 1 启用LQR
 ```
@@ -177,7 +177,7 @@ cmake --preset debug && cmake --build --preset debug
 
 ### 添加调试输出（可选）
 
-在 `Gimbal.hpp` 私有区域添加：
+在 `Doubleyaw.hpp` 私有区域添加：
 ```cpp
 #if USE_YAW_LQR && defined(DEBUG_LQR)
   volatile float debug_e_psi_ = 0.0f;

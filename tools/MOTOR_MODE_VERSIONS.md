@@ -12,7 +12,7 @@
 cd Modules/QDU-Robomaster/Gimbal
 git log --oneline -5  # 查看提交历史
 # 找到 MODE_CURRENT 版本的 commit hash
-git diff <commit_hash> Gimbal.hpp  # 查看差异
+git diff <commit_hash> Doubleyaw.hpp  # 查看差异
 ```
 
 ### MODE_CURRENT 版本关键代码
