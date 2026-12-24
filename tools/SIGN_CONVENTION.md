@@ -20,11 +20,11 @@
 | 变量 | 物理意义 | 正方向 | 来源 |
 |------|---------|--------|------|
 | `euler_.Yaw()` | 末端绝对yaw角 (rad) | 逆时针（俯视） | IMU姿态解算 |
-| `euler_.Pitch()` | 末端绝对pitch角 (rad) | 抬头为正 | IMU姿态解算 |
+| `EULER.Pitch()` | 末端绝对pitch角 (rad) | 低头为正 | IMU姿态解算 |
 | `gyro_data_.z()` | 末端yaw轴角速度 (rad/s) | 逆时针（俯视） | IMU陀螺仪 |
-| `gyro_data_.y()` | 末端pitch轴角速度 (rad/s) | 抬头为正 | IMU陀螺仪 |
+| `GYRO.y()` | 末端pitch轴角速度 (rad/s) | 低头为正 | IMU陀螺仪 |
 
-**注意**：代码中对pitch信号取反（line 300, 306），说明IMU输出与期望符号相反，已在订阅时修正。
+Pitch 控制环直接使用 FLU 反馈和命令，抬头为负。`reverse_flag` 指定电机正向是否与 FLU Pitch 同向，用于换算编码器限位和总力矩。
 
 ### 2.2 电机反馈
 

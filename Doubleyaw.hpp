@@ -21,6 +21,7 @@ depends:
 #include "cycle_value.hpp"
 #include "event.hpp"
 #include "libxr_time.hpp"
+#include "mutex.hpp"
 #include "pid.hpp"
 #include "thread.hpp"
 #include "timebase.hpp"
@@ -32,8 +33,7 @@ enum class DoubleyawEvent : uint8_t
   SET_MODE_RELAX,
   SET_MODE_COMMON,
   SET_MODE_AUTOPATROL,
-  SET_MODE_LOW_SENSITIVITY,
-  SET_MODE_ZERO
+  SET_MODE_LOW_SENSITIVITY
 };
 
 class Doubleyaw
@@ -42,8 +42,8 @@ class Doubleyaw
   struct Param
   {
     uint32_t task_stack_depth;
-    float pit_zero;        ///< Pitch encoder zero (rad), for telemetry only.
-    float small_yaw_zero;  ///< Small-yaw mechanical zero and the ZERO mode target (rad).
+    float pit_zero;             ///< Pitch encoder zero (rad), for telemetry only.
+    float small_yaw_zero;       ///< Small-yaw mechanical center (rad) for the yaw LQR.
     float big_yaw_zero = 0.0f;  ///< Big-yaw encoder zero (rad), for telemetry only.
     LibXR::Thread::Priority thread_priority;
     const char* euler_topic_name;
@@ -53,11 +53,11 @@ class Doubleyaw
     float pit_max_angle = 0.0f;
     float pit_min_angle = 0.0f;
     float pit_lc = 0.0f;
-    float pit_theta = 0.0f;
+    float pit_theta = 0.0f;  ///< Gravity compensation offset in FLU pitch (rad).
     float j_pit = 0.0f;
-    float patrol_range = 0.0f;
-    float patrol_omega = 0.0f;
-    bool reverse_flag = false;  ///< True when the pitch encoder and Euler angle agree.
+    float patrol_range = 0.0f;  ///< Pitch amplitude about the patrol center (mrad).
+    float patrol_omega = 0.0f;  ///< Patrol angular frequency (rad/ms).
+    bool reverse_flag = false;  ///< True when positive motor motion increases FLU pitch.
     const char* gyro_topic_name = "gimbal_gyro";
   };
 
@@ -90,24 +90,23 @@ class Doubleyaw
         pit_lc_(param.pit_lc),
         pit_theta_(param.pit_theta),
         j_pit_(param.j_pit),
-        patrol_range_(param.patrol_range),
-        patrol_omega_(param.patrol_omega),
+        patrol_amplitude_(param.patrol_range * 0.001f),
+        patrol_omega_(param.patrol_omega * 1000.0f),
         pitch_direction_(param.reverse_flag ? 1.0f : -1.0f),
         gyro_topic_name_(param.gyro_topic_name)
   {
     auto relax = LibXR::Callback<uint32_t>::Create(
         [](bool, Doubleyaw* gimbal, uint32_t)
-        { gimbal->SetMode(DoubleyawEvent::SET_MODE_RELAX); }, this);
+        { gimbal->RequestMode(DoubleyawEvent::SET_MODE_RELAX); }, this);
     cmd_.GetEvent().Register(CMD::CMD_EVENT_LOST_CTRL, relax);
     cmd_.GetEvent().Register(CMD::CMD_EVENT_START_CTRL, relax);
 
     auto set_mode = LibXR::Callback<uint32_t>::Create(
         [](bool, Doubleyaw* gimbal, uint32_t event_id)
-        { gimbal->SetMode(static_cast<DoubleyawEvent>(event_id)); }, this);
+        { gimbal->RequestMode(static_cast<DoubleyawEvent>(event_id)); }, this);
     for (const auto MODE :
          {DoubleyawEvent::SET_MODE_RELAX, DoubleyawEvent::SET_MODE_COMMON,
-          DoubleyawEvent::SET_MODE_AUTOPATROL, DoubleyawEvent::SET_MODE_LOW_SENSITIVITY,
-          DoubleyawEvent::SET_MODE_ZERO})
+          DoubleyawEvent::SET_MODE_AUTOPATROL, DoubleyawEvent::SET_MODE_LOW_SENSITIVITY})
     {
       gimbal_event_.Register(static_cast<uint32_t>(MODE), set_mode);
     }
@@ -160,20 +159,24 @@ class Doubleyaw
       {
         const auto EULER = euler_suber.GetData();
         gimbal->yaw_ = EULER.Yaw();
-        gimbal->pitch_ = -EULER.Pitch();
+        gimbal->pitch_ = EULER.Pitch();
         euler_suber.StartWaiting();
       }
 
       if (gyro_suber.Available())
       {
         const auto GYRO = gyro_suber.GetData();
-        gimbal->pitch_omega_ = -GYRO.y();
+        gimbal->pitch_omega_ = GYRO.y();
         gimbal->yaw_omega_ = GYRO.z();
         gyro_suber.StartWaiting();
       }
 
       const float DT = gimbal->Update(last_update);
-      gimbal->ParseCMD(DT);
+      gimbal->ApplyMode(gimbal->TakeMode());
+      if (gimbal->current_mode_ != DoubleyawEvent::SET_MODE_RELAX)
+      {
+        gimbal->ParseCMD(DT);
+      }
       gimbal->Control(DT);
       LibXR::Thread::Sleep(2);
     }
@@ -201,16 +204,32 @@ class Doubleyaw
     return DT;
   }
 
+  void UpdatePatrol(float dt)
+  {
+    // Start a new sweep at the measured position, including after loss of tracking.
+    if (!patrol_active_)
+    {
+      patrol_center_ = pitch_;
+      patrol_phase_ = 0.0f;
+      patrol_active_ = true;
+    }
+    else
+    {
+      patrol_phase_ += patrol_omega_ * dt;
+    }
+
+    const float TRIANGLE = (2.0f / static_cast<float>(LibXR::PI)) *
+                           std::asin(std::sin(patrol_phase_.Value()));
+    target_pit_cmd_ = patrol_center_ - patrol_amplitude_ * TRIANGLE;
+    target_yaw_cmd_ += PATROL_YAW_SPEED * dt;
+  }
+
   void ParseCMD(float dt)
   {
     target_yaw_dot_ = 0.0f;
     target_pit_dot_ = 0.0f;
     target_pit_ddot_ = 0.0f;
-    if (current_mode_ == DoubleyawEvent::SET_MODE_ZERO)
-    {
-      target_yaw_cmd_ = small_yaw_zero_;
-    }
-    else if (cmd_.GetCtrlMode() == CMD::Mode::CMD_OP_CTRL)
+    if (cmd_.GetCtrlMode() == CMD::Mode::CMD_OP_CTRL)
     {
       const float SCALE =
           current_mode_ == DoubleyawEvent::SET_MODE_LOW_SENSITIVITY ? 0.1f : 1.0f;
@@ -220,8 +239,7 @@ class Doubleyaw
     else if (cmd_.GetAIGimbalStatus())
     {
       target_yaw_cmd_ = cmd_data_.yaw;
-      if (current_mode_ != DoubleyawEvent::SET_MODE_RELAX &&
-          std::isfinite(cmd_data_.yaw_dot))
+      if (std::isfinite(cmd_data_.yaw_dot))
       {
         target_yaw_dot_ = cmd_data_.yaw_dot;
       }
@@ -231,16 +249,15 @@ class Doubleyaw
     }
     else if (current_mode_ == DoubleyawEvent::SET_MODE_AUTOPATROL)
     {
-      const auto ELAPSED_MS = LibXR::Timebase::GetMilliseconds() - patrol_start_time_;
-      target_pit_cmd_ -= patrol_range_ * (2.0f / static_cast<float>(M_PI)) *
-                         std::asin(std::sin(patrol_omega_ * ELAPSED_MS)) / 1000.0f;
-      target_yaw_cmd_ += PATROL_YAW_SPEED * dt;
+      UpdatePatrol(dt);
+      return;
     }
     else
     {
       target_yaw_cmd_ -= cmd_data_.yaw * dt * GIMBAL_MAX_SPEED;
       target_pit_cmd_ += cmd_data_.pit * dt * GIMBAL_MAX_SPEED;
     }
+    patrol_active_ = false;
   }
 
   void SolveYawLqr(float& tau_big, float& tau_small)
@@ -332,20 +349,41 @@ class Doubleyaw
       return;
     }
 
-    if (current_mode_ == DoubleyawEvent::SET_MODE_ZERO)
-    {
-      motor_pit_.Relax();
-    }
-    else
-    {
-      LimitPitch();
-      SendTorque(motor_pit_, motor_pit_feedback_, SolvePitch(dt));
-    }
+    LimitPitch();
+    // The controller and feedforward use FLU. Convert the total torque to motor axes.
+    SendTorque(motor_pit_, motor_pit_feedback_, pitch_direction_ * SolvePitch(dt));
     SendTorque(motor_yaw_small_, motor_yaw_small_feedback_, tau_small);
     SendTorque(motor_yaw_big_, motor_yaw_big_feedback_, tau_big);
   }
 
-  void SetMode(DoubleyawEvent gimbal_event)
+  // DR16 and CMD deliver their events synchronously from their own tasks.
+  void RequestMode(DoubleyawEvent mode)
+  {
+    LibXR::Mutex::LockGuard lock(mode_mutex_);
+    requested_mode_ = mode;
+    if (mode == DoubleyawEvent::SET_MODE_RELAX)
+    {
+      // A later request must still allow one full disabled control cycle.
+      relax_pending_ = true;
+    }
+  }
+
+  DoubleyawEvent TakeMode()
+  {
+    LibXR::Mutex::LockGuard lock(mode_mutex_);
+    if (!cmd_.Online())
+    {
+      requested_mode_ = DoubleyawEvent::SET_MODE_RELAX;
+    }
+    if (relax_pending_)
+    {
+      relax_pending_ = false;
+      return DoubleyawEvent::SET_MODE_RELAX;
+    }
+    return requested_mode_;
+  }
+
+  void ApplyMode(DoubleyawEvent gimbal_event)
   {
     if (gimbal_event == current_mode_)
     {
@@ -364,29 +402,14 @@ class Doubleyaw
     pid_pit_angle_.Reset();
     pid_pit_omega_.Reset();
     last_pit_omega_ = 0.0f;
+    target_yaw_dot_ = 0.0f;
     target_pit_dot_ = 0.0f;
     target_pit_ddot_ = 0.0f;
+    patrol_active_ = false;
 
-    switch (current_mode_)
-    {
-      case DoubleyawEvent::SET_MODE_RELAX:
-        DisableMotors();
-        target_yaw_cmd_ = 0.0f;
-        target_pit_cmd_ = 0.0f;
-        break;
-      case DoubleyawEvent::SET_MODE_ZERO:
-        target_yaw_cmd_ = small_yaw_zero_;
-        target_pit_cmd_ = 0.0f;
-        break;
-      case DoubleyawEvent::SET_MODE_AUTOPATROL:
-        patrol_start_time_ = LibXR::Timebase::GetMilliseconds();
-        [[fallthrough]];
-      case DoubleyawEvent::SET_MODE_COMMON:
-      case DoubleyawEvent::SET_MODE_LOW_SENSITIVITY:
-        target_yaw_cmd_ = yaw_;
-        target_pit_cmd_ = pitch_;
-        break;
-    }
+    const bool RELAX = current_mode_ == DoubleyawEvent::SET_MODE_RELAX;
+    target_yaw_cmd_ = RELAX ? 0.0f : yaw_;
+    target_pit_cmd_ = RELAX ? 0.0f : pitch_;
   }
 
   CMD& cmd_;
@@ -409,7 +432,7 @@ class Doubleyaw
   const float pit_lc_;
   const float pit_theta_;
   const float j_pit_;
-  const float patrol_range_;
+  const float patrol_amplitude_;
   const float patrol_omega_;
   const float pitch_direction_;
   const char* gyro_topic_name_;
@@ -418,6 +441,9 @@ class Doubleyaw
       LibXR::Topic::CreateTopic<float>("big_yawmotor_angle");
   LibXR::Topic topic_pit_angle_ = LibXR::Topic::CreateTopic<float>("pitchmotor_angle");
   LibXR::Event gimbal_event_;
+  LibXR::Mutex mode_mutex_;
+  DoubleyawEvent requested_mode_ = DoubleyawEvent::SET_MODE_RELAX;
+  bool relax_pending_ = false;
   DoubleyawEvent current_mode_ = DoubleyawEvent::SET_MODE_RELAX;
   LibXR::Thread thread_;
 
@@ -431,7 +457,9 @@ class Doubleyaw
   float target_pit_dot_ = 0.0f;
   float target_pit_ddot_ = 0.0f;
   float last_pit_omega_ = 0.0f;
-  LibXR::MillisecondTimestamp patrol_start_time_ = 0.0f;
+  bool patrol_active_ = false;
+  float patrol_center_ = 0.0f;
+  LibXR::CycleValue<float> patrol_phase_ = 0.0f;
   LibXR::CycleValue<float> target_yaw_cmd_ = 0.0f;
   float abs_angle_yaw_ = 0.0f;
   TestData test_data_{};

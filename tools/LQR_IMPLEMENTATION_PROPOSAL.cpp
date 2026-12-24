@@ -113,14 +113,7 @@
 
     // ... motor_control lambda ...
 
-    if (current_mode_ == DoubleyawEvent::SET_MODE_ZERO)
-    {
-      motor_pit_->Relax();
-    }
-    else
-    {
-      motor_control(motor_pit_, motor_pit_feedback_, pit_motor_cmd);
-    }
+    motor_control(motor_pit_, motor_pit_feedback_, pit_motor_cmd);
     motor_control(motor_yaw_, motor_yaw_feedback_, yaw_motor_cmd);
     if (motor_yaw_big_ != nullptr)
     {
@@ -206,14 +199,7 @@ void Control()  // 这是修改后的完整 Control() 函数示例
   };
 
   // Pitch输出
-  if (current_mode_ == DoubleyawEvent::SET_MODE_ZERO)
-  {
-    motor_pit_->Relax();
-  }
-  else
-  {
-    motor_control(motor_pit_, motor_pit_feedback_, pit_motor_cmd);
-  }
+  motor_control(motor_pit_, motor_pit_feedback_, pit_motor_cmd);
 
   // 小轴Yaw输出
   motor_control(motor_yaw_, motor_yaw_feedback_, yaw_motor_cmd);
