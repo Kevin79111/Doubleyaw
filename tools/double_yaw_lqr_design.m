@@ -9,9 +9,8 @@
 %   E(1) = psi - psi_target：末端yaw角误差 (rad)
 %   E(2) = qs：小轴关节角（相对大轴，target=0回中）(rad)
 %   E(3) = qb_dot：大轴角速度 (rad/s)，代码中为 -motor_yaw_big_feedback_.omega
-%   E(4) = psi_dot：离线设计采用静止目标，末端角速度为 qb_dot + qs_dot (rad/s)。
-%          Doubleyaw.hpp 跟踪运动目标时使用 gyro_data_.z() - target_yaw_dot_。
-%          E(3) 仍使用大轴反馈。
+%   E(4) = psi_dot：末端（小轴）绝对角速度 (rad/s)，代码中为 yaw_omega_（正值→Euler增大）
+%          陀螺仪测的是 qb_dot + qs_dot，不再是小轴相对角速度
 %
 % 控制输入：u = [tau_b, tau_s]^T (N·m)
 %
@@ -145,12 +144,12 @@ disp(B_d);
 %   r2：小轴力矩代价
 
 % 推荐起点（平衡方案）
-q1 = 150;   % 末端角误差权重
-q2 = 80;    % 小轴回中权重
-q3 = 0.1;     % 大轴角速度权重
-q4 = 0.005;     % 小轴角速度权重
-r1 = 10;   % 大轴力矩代价
-r2 = 10;   % 小轴力矩代价
+q1 = 140;   % 末端角误差权重
+q2 = 30;    % 小轴回中权重
+q3 = 0.001;     % 大轴角速度权重
+q4 = 0.001;     % 小轴角速度权重
+r1 = 0.05;   % 大轴力矩代价
+r2 = 0.25;   % 小轴力矩代价
 
 Q = diag([q1, q2, q3, q4]);
 R = diag([r1, r2]);
@@ -261,9 +260,9 @@ fprintf('    {%.12ff, %.12ff, %.12ff, %.12ff},  // K[1]: tau_small = +K[1]*E\n',
 fprintf('};\n\n');
 
 fprintf('// 控制律验证（匹配 Doubleyaw.hpp）:\n');
-fprintf('// tau_big   = -(%.3f*e_psi + %.3f*e_qs + %.3f*qb_dot + %.3f*(psi_dot - psi_dot_ref))\n', ...
+fprintf('// tau_big   = -(%.3f*e_psi + %.3f*e_qs + %.3f*qb_dot + %.3f*psi_dot)\n', ...
     K(1,1), K(1,2), K(1,3), K(1,4));
-fprintf('// tau_small = +(%.3f*e_psi + %.3f*e_qs + %.3f*qb_dot + %.3f*(psi_dot - psi_dot_ref))\n', ...
+fprintf('// tau_small = +(%.3f*e_psi + %.3f*e_qs + %.3f*qb_dot + %.3f*psi_dot)\n', ...
     K(2,1), K(2,2), K(2,3), K(2,4));
 fprintf('\n');
 
