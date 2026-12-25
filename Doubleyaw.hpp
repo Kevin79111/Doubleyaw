@@ -70,6 +70,7 @@ class Doubleyaw
     float state_e1 = 0.0f;  ///< Small-yaw centering error (rad).
     float state_e2 = 0.0f;  ///< Big-yaw angular velocity (rad/s).
     float state_e3 = 0.0f;  ///< End-effector angular velocity error (rad/s).
+    float yaw_accel_ff = 0.0f;  ///< Signed B2 increment (+small, −big) in N·m.
   };
 
   Doubleyaw(CMD& cmd, Motor& motor_pit, Motor& motor_yaw_small, Motor& motor_yaw_big,
@@ -123,16 +124,25 @@ class Doubleyaw
   static constexpr float GIMBAL_MAX_SPEED = static_cast<float>(LibXR::TWO_PI) * 2.0f;
   static constexpr float PATROL_YAW_SPEED = 1.0f;
 
+  // End-effector inertia from tools/double_yaw_lqr_design.m (kg·m²).
+  static constexpr float J_YAW_SMALL = 0.005005765f;
+  static constexpr float YAW_ACCEL_FF_GAIN = 1.0f;
+  static constexpr float YAW_ACCEL_FF_LIMIT = 0.1f;  // N·m per motor
+
+  // Match the GM6020 and DM4310 driver limits at the configured 1:1 reduction.
+  static constexpr float YAW_SMALL_TORQUE_LIMIT = 0.741f * 3.0f;  // N·m
+  static constexpr float YAW_BIG_TORQUE_LIMIT = 10.0f;            // N·m
+  static constexpr float YAW_SMALL_TEMP_LIMIT = 75.0f;            // °C
+  static constexpr float YAW_BIG_TEMP_LIMIT = 90.0f;              // °C
+
   // E = [yaw tracking error, small-yaw centering error, big-yaw rate,
   //      gyro Z - target yaw rate].
   // tools/double_yaw_lqr_design.m constrains K[1][1] to zero so the centering
   // error acts directly on the big motor.
-  // Motor command signs differ: tau_big = -K[0]*E, tau_small = K[1]*E.
+  // Feedback signs in motor coordinates: big = -K[0]*E, small = K[1]*E.
   static constexpr float YAW_LQR_K[2][4] = {
-      {-21.556650840036f, 23.241390282658f, -1.024814483287f,
-       -0.160139439021f},  // K[0]: tau_big = -K[0]*E
-      {-19.517288613947f, 0.000000000000f, -0.075953423467f,
-       -0.489239075055f},  // K[1]: tau_small = +K[1]*E
+      {-21.556650840036f, 23.241390282658f, -1.024814483287f, -0.160139439021f},
+      {-19.517288613947f, 0.000000000000f, -0.075953423467f, -0.489239075055f},
   };
 
   static void ThreadFunc(Doubleyaw* gimbal)
@@ -227,6 +237,7 @@ class Doubleyaw
   void ParseCMD(float dt)
   {
     target_yaw_dot_ = 0.0f;
+    target_yaw_ddot_ = 0.0f;
     target_pit_dot_ = 0.0f;
     target_pit_ddot_ = 0.0f;
     if (cmd_.GetCtrlMode() == CMD::Mode::CMD_OP_CTRL)
@@ -242,6 +253,10 @@ class Doubleyaw
       if (std::isfinite(cmd_data_.yaw_dot))
       {
         target_yaw_dot_ = cmd_data_.yaw_dot;
+      }
+      if (std::isfinite(cmd_data_.yaw_ddot))
+      {
+        target_yaw_ddot_ = cmd_data_.yaw_ddot;
       }
       target_pit_cmd_ = cmd_data_.pit;
       target_pit_dot_ = cmd_data_.pit_dot;
@@ -260,6 +275,28 @@ class Doubleyaw
     patrol_active_ = false;
   }
 
+  float YawAccelerationFeedforward(float tau_big, float tau_small) const
+  {
+    // Both drives must accept torque for the reaction compensation to work.
+    if (target_yaw_ddot_ == 0.0f || motor_yaw_small_feedback_.state != 1 ||
+        motor_yaw_big_feedback_.state != 1 ||
+        motor_yaw_small_feedback_.temp > YAW_SMALL_TEMP_LIMIT ||
+        motor_yaw_big_feedback_.temp > YAW_BIG_TEMP_LIMIT)
+    {
+      return 0.0f;
+    }
+
+    // Reserve feedback torque first and limit both increments together.
+    const float LIMIT =
+        std::min({YAW_ACCEL_FF_LIMIT, YAW_SMALL_TORQUE_LIMIT - std::abs(tau_small),
+                  YAW_BIG_TORQUE_LIMIT - std::abs(tau_big)});
+    if (LIMIT <= 0.0f)
+    {
+      return 0.0f;
+    }
+    return std::clamp(YAW_ACCEL_FF_GAIN * J_YAW_SMALL * target_yaw_ddot_, -LIMIT, LIMIT);
+  }
+
   void SolveYawLqr(float& tau_big, float& tau_small)
   {
     const float E[4] = {
@@ -270,8 +307,12 @@ class Doubleyaw
     };
     const auto DOT = [&E](const float (&gain)[4])
     { return gain[0] * E[0] + gain[1] * E[1] + gain[2] * E[2] + gain[3] * E[3]; };
-    tau_big = -DOT(YAW_LQR_K[0]);
-    tau_small = DOT(YAW_LQR_K[1]);
+    const float BIG_FB = -DOT(YAW_LQR_K[0]);
+    const float SMALL_FB = DOT(YAW_LQR_K[1]);
+    const float ACCEL_FF = YawAccelerationFeedforward(BIG_FB, SMALL_FB);
+    // B2: cancel the small motor's added reaction torque in big-motor coordinates.
+    tau_big = BIG_FB - ACCEL_FF;
+    tau_small = SMALL_FB + ACCEL_FF;
     test_data_ = {
         .lqr_tau_big = tau_big,
         .lqr_tau_small = tau_small,
@@ -279,6 +320,7 @@ class Doubleyaw
         .state_e1 = E[1],
         .state_e2 = E[2],
         .state_e3 = E[3],
+        .yaw_accel_ff = ACCEL_FF,
     };
   }
 
@@ -403,6 +445,7 @@ class Doubleyaw
     pid_pit_omega_.Reset();
     last_pit_omega_ = 0.0f;
     target_yaw_dot_ = 0.0f;
+    target_yaw_ddot_ = 0.0f;
     target_pit_dot_ = 0.0f;
     target_pit_ddot_ = 0.0f;
     patrol_active_ = false;
@@ -452,6 +495,7 @@ class Doubleyaw
   float pitch_ = 0.0f;
   float yaw_omega_ = 0.0f;
   float target_yaw_dot_ = 0.0f;
+  float target_yaw_ddot_ = 0.0f;  ///< Target end-effector yaw acceleration (rad/s²).
   float pitch_omega_ = 0.0f;
   float target_pit_cmd_ = 0.0f;
   float target_pit_dot_ = 0.0f;
