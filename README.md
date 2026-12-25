@@ -60,3 +60,41 @@ Rename `motor_yaw` to `motor_yaw_small` and pass `motor_yaw_big` by reference. P
 In automatic control, `AUTOPATROL` starts a triangular sweep at the measured pitch whenever tracking is lost. `patrol_range` is the amplitude in mrad and `patrol_omega` is the angular frequency in rad/ms. The example sweeps ±0.455 rad with a period of about 0.628 s. Pitch clamps its target to the motor travel limits and computes torque from cascaded PID, inertia feedforward and gravity compensation. The module publishes small-yaw, big-yaw and pitch motor angles relative to their configured zeros in radians on `yawmotor_angle`, `big_yawmotor_angle` and `pitchmotor_angle`, respectively.
 
 `tools/` 中的旧版方案与切换说明仅供历史参考，当前接口以 `Doubleyaw.hpp` 为准。The older controller proposals and switch instructions in `tools/` are historical; `Doubleyaw.hpp` defines the current interface.
+
+## 实机方向检查 / On-hardware yaw direction check
+
+### 操作步骤
+
+1. 隔离发射机构动力，固定底盘，尽量让 IMU 保持水平，保留主控和编码器反馈所需的供电。进入 `RELAX`，确认 `gimbal.current_mode_` 为 `SET_MODE_RELAX` 后再手转。使用 `sentry-0` 默认双 Yaw 配置时，DR16 右拨杆拨到顶。
+2. 用与板上固件匹配的 ELF 打开 Ozone，在 **Watched Data** 中展开 `XRobotMain` 下的静态对象 `gimbal`。保持程序运行并开启实时刷新。转动时看角速度，转动前后比较角度变化。
+3. 从上往下看，逆时针为正。先只转大轴，让小轴随大轴一起转且保持相对偏角基本不变。再固定大轴，只转小轴。按下表检查逆时针方向，然后顺时针各做一次，所有非零符号应反过来。
+
+### Procedure
+
+1. Isolate launcher power, secure the base, and keep the IMU roughly level. Keep the controller and encoder feedback powered. Enter `RELAX` and verify that `gimbal.current_mode_` is `SET_MODE_RELAX` before turning either axis by hand. In the default dual-yaw `sentry-0` configuration, move the DR16 right switch to its top position.
+2. Open the ELF that matches the running firmware in Ozone. Expand the static `gimbal` object under `XRobotMain` in **Watched Data**. Keep the program running and enable live updates. Read angular velocities during motion and compare angles before and after the turn.
+3. Viewed from above, counterclockwise is positive. First turn only the big axis and let the small axis follow without changing its relative angle. Then hold the big axis stationary and turn only the small axis. Check the signs below, then repeat clockwise and verify that every nonzero sign reverses.
+
+### 预期符号 / Expected signs
+
+下表按当前模型的方向约定和电机配置（大轴 `reverse: true`、小轴 `reverse: false`）列出逆时针手转的预期。字段均位于 `gimbal` 下。对角度看变化量，对速度看转动时的读数。
+
+The table shows expected readings for counterclockwise hand rotation under the model's sign convention and the current motor configuration (big axis `reverse: true`, small axis `reverse: false`). All fields are under `gimbal`. Angle entries refer to changes, and rate entries refer to readings during motion.
+
+| Ozone 字段 / Field | 只转大轴 / Big yaw only | 只转小轴 / Small yaw only |
+| --- | --- | --- |
+| `motor_yaw_big_feedback_.position` | ↓ | Δ ≈ 0 |
+| `motor_yaw_big_feedback_.omega` | − | ≈ 0 |
+| `test_data_.state_e2` | + | ≈ 0 |
+| `abs_angle_yaw_` / `test_data_.state_e1` | Δ ≈ 0 | ↑ |
+| `motor_yaw_small_feedback_.omega` | ≈ 0 | + |
+| `yaw_` | ↑ | ↑ |
+| `yaw_omega_` / `test_data_.state_e3` | + | + |
+
+大轴的 LQR 速度状态取 `-motor_yaw_big_feedback_.omega`。小轴编码器测相对大轴的运动，末端 IMU 测末端运动。`RELAX` 下目标 yaw 速度为零，因此 `state_e3` 与 `yaw_omega_` 一致。角度跨越回绕边界时，用转动中的速度符号判断方向。
+
+The LQR big-axis rate is `-motor_yaw_big_feedback_.omega`. The small-axis encoder measures motion relative to the big axis, and the IMU measures end-effector motion. The target yaw rate is zero in `RELAX`, so `state_e3` equals `yaw_omega_`. Use the rate sign during motion if an angle wraps.
+
+这项手转测试用于验证编码器和 IMU 的反馈方向。处于 `RELAX` 时，`lqr_tau_big` 和 `lqr_tau_small` 仍会更新为诊断值。采用 B2 的固件在此模式下 `test_data_.yaw_accel_ff` 应为零，实际出力方向需单独验证。
+
+This hand-rotation test verifies encoder and IMU feedback directions. In `RELAX`, `lqr_tau_big` and `lqr_tau_small` still update for diagnostics. With B2 firmware, `test_data_.yaw_accel_ff` should be zero in this mode. Motor torque direction requires a separate check.
