@@ -53,11 +53,19 @@ Rename `motor_yaw` to `motor_yaw_small` and pass `motor_yaw_big` by reference. P
 
 - `DoubleyawEvent` 支持 `RELAX`、`COMMON`、`AUTOPATROL` 和 `LOW_SENSITIVITY`。任务回调提交模式请求，云台线程负责切换模式、复位 PID 和控制电机。`RELAX` 至少失能三个电机一个控制周期，期间继续更新诊断数据。`small_yaw_zero` 是双 Yaw LQR 使用的小轴机械中心。
 - 自动控制下，`AUTOPATROL` 每次失去跟踪时以当前 Pitch 为中心启动三角波扫描。`patrol_range` 是半幅（mrad），`patrol_omega` 是角频率（rad/ms）。上例半幅为 0.455 rad，周期约 0.628 s。
-- Pitch 角度目标受电机角度限位约束，力矩由串级 PID、惯量前馈和重力补偿共同计算。小 Yaw、大 Yaw 和 Pitch 电机相对各自零点的角度（rad）分别发布到 `yawmotor_angle`、`big_yawmotor_angle` 和 `pitchmotor_angle`。
+- Pitch 角度目标受电机角度限位约束，力矩由串级 PID、惯量前馈和重力补偿共同计算。
 
 `DoubleyawEvent` supports `RELAX`, `COMMON`, `AUTOPATROL` and `LOW_SENSITIVITY`. Task callbacks request mode changes. The gimbal thread applies them, resets the PID loops and controls the motors. `RELAX` disables all three motors for at least one control cycle and keeps diagnostics available. The yaw LQR uses `small_yaw_zero` as the small joint's mechanical center.
 
-In automatic control, `AUTOPATROL` starts a triangular sweep at the measured pitch whenever tracking is lost. `patrol_range` is the amplitude in mrad and `patrol_omega` is the angular frequency in rad/ms. The example sweeps ±0.455 rad with a period of about 0.628 s. Pitch clamps its target to the motor travel limits and computes torque from cascaded PID, inertia feedforward and gravity compensation. The module publishes small-yaw, big-yaw and pitch motor angles relative to their configured zeros in radians on `yawmotor_angle`, `big_yawmotor_angle` and `pitchmotor_angle`, respectively.
+In automatic control, `AUTOPATROL` starts a triangular sweep at the measured pitch whenever tracking is lost. `patrol_range` is the amplitude in mrad and `patrol_omega` is the angular frequency in rad/ms. The example sweeps ±0.455 rad with a period of about 0.628 s. Pitch clamps its target to the motor travel limits and computes torque from cascaded PID, inertia feedforward and gravity compensation.
+
+### 角度发布 / Angle topics
+
+| Topic | 方向 / Direction | 类型 / Type | 含义 / Meaning |
+| --- | --- | --- | --- |
+| `yawmotor_angle` | 发布 / Publish | `float` | 底盘控制角 `relative_yaw_`，即 `-big_yaw_angle_ - abs_angle_yaw_` 归一化到 `[-π, π)` rad。Helm control angle, the negative sum of both joint angles wrapped to `[-π, π)` rad. |
+| `pitchmotor_angle` | 发布 / Publish | `float` | Pitch 电机相对零点的角度（rad）。Pitch motor angle relative to its zero in radians. |
+| `decision_yaw`（`decision_tx` 域 / domain） | 发布 / Publish | `Doubleyaw::DecisionYawData` | 同一更新周期的两个 `float`，依次为小轴相对大轴的角度 `abs_angle_yaw_`、大轴相对底盘的角度 `big_yaw_angle_`（rad，共 8 字节）。Two floats from one update: small yaw relative to the big axis, then big yaw relative to the chassis (rad, 8 bytes total). |
 
 `tools/` 中的旧版方案与切换说明仅供历史参考，当前接口以 `Doubleyaw.hpp` 为准。The older controller proposals and switch instructions in `tools/` are historical; `Doubleyaw.hpp` defines the current interface.
 
@@ -87,6 +95,8 @@ The table shows expected readings for counterclockwise hand rotation under the m
 | `motor_yaw_big_feedback_.omega` | − | ≈ 0 |
 | `test_data_.state_e2` | + | ≈ 0 |
 | `abs_angle_yaw_` / `test_data_.state_e1` | Δ ≈ 0 | ↑ |
+| `big_yaw_angle_` | ↑ | Δ ≈ 0 |
+| `relative_yaw_` | ↓ | ↓ |
 | `motor_yaw_small_feedback_.omega` | ≈ 0 | + |
 | `yaw_` | ↑ | ↑ |
 | `yaw_omega_` / `test_data_.state_e3` | + | + |

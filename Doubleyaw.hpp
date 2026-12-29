@@ -44,7 +44,7 @@ class Doubleyaw
     uint32_t task_stack_depth;
     float pit_zero;             ///< Pitch encoder zero (rad), for telemetry only.
     float small_yaw_zero;       ///< Small-yaw mechanical center (rad) for the yaw LQR.
-    float big_yaw_zero = 0.0f;  ///< Big-yaw encoder zero (rad), for telemetry only.
+    float big_yaw_zero = 0.0f;  ///< Big-yaw encoder zero relative to the chassis (rad).
     LibXR::Thread::Priority thread_priority;
     const char* euler_topic_name;
     const char* gimbal_cmd_topic_name;
@@ -60,6 +60,13 @@ class Doubleyaw
     bool reverse_flag = false;  ///< True when positive motor motion increases FLU pitch.
     const char* gyro_topic_name = "gimbal_gyro";
   };
+
+  struct DecisionYawData
+  {
+    float relative_yaw;   ///< Small yaw relative to the big axis (rad).
+    float big_yaw_angle;  ///< Big yaw relative to the chassis (rad).
+  };
+  static_assert(sizeof(DecisionYawData) == 8);
 
   struct TestData
   {
@@ -141,8 +148,10 @@ class Doubleyaw
   // error acts directly on the big motor.
   // Feedback signs in motor coordinates: big = -K[0]*E, small = K[1]*E.
   static constexpr float YAW_LQR_K[2][4] = {
-      {-21.556650840036f, 23.241390282658f, -1.024814483287f, -0.160139439021f},
-      {-19.517288613947f, 0.000000000000f, -0.075953423467f, -0.489239075055f},
+      {-19.428092361103f, 26.632001522395f, -1.165899262232f,
+       -0.130609832176f},  // K[0]: tau_big = -K[0]*E
+      {-13.426377710161f, 0.000000000000f, -0.053640884869f,
+       -0.521069173360f},  // K[1]: tau_small = +K[1]*E
   };
 
   static void ThreadFunc(Doubleyaw* gimbal)
@@ -206,11 +215,18 @@ class Doubleyaw
     last_update = NOW;
 
     abs_angle_yaw_ = motor_yaw_small_feedback_.abs_angle - small_yaw_zero_;
-    float current_big_yaw = big_yaw_zero_ - motor_yaw_big_feedback_.abs_angle;
+    big_yaw_angle_ = big_yaw_zero_ - motor_yaw_big_feedback_.abs_angle;
+    // Helm uses the negative joint sum. Wrap once after combining both angles.
+    relative_yaw_ = LibXR::CycleValue<float>(-big_yaw_angle_ - abs_angle_yaw_) - 0.0f;
     float abs_angle_pit = motor_pit_feedback_.abs_angle - pit_zero_;
-    topic_yaw_angle_.Publish(abs_angle_yaw_);
-    topic_big_yaw_angle_.Publish(current_big_yaw);
+    topic_yaw_angle_.Publish(relative_yaw_);
     topic_pit_angle_.Publish(abs_angle_pit);
+
+    DecisionYawData decision_yaw{
+        .relative_yaw = abs_angle_yaw_,
+        .big_yaw_angle = big_yaw_angle_,
+    };
+    topic_decision_yaw_.Publish(decision_yaw);
     return DT;
   }
 
@@ -269,7 +285,7 @@ class Doubleyaw
     }
     else
     {
-      target_yaw_cmd_ -= cmd_data_.yaw * dt * GIMBAL_MAX_SPEED;
+      target_yaw_cmd_ += cmd_data_.yaw * dt * GIMBAL_MAX_SPEED;
       target_pit_cmd_ += cmd_data_.pit * dt * GIMBAL_MAX_SPEED;
     }
     patrol_active_ = false;
@@ -480,9 +496,10 @@ class Doubleyaw
   const float pitch_direction_;
   const char* gyro_topic_name_;
   LibXR::Topic topic_yaw_angle_ = LibXR::Topic::CreateTopic<float>("yawmotor_angle");
-  LibXR::Topic topic_big_yaw_angle_ =
-      LibXR::Topic::CreateTopic<float>("big_yawmotor_angle");
   LibXR::Topic topic_pit_angle_ = LibXR::Topic::CreateTopic<float>("pitchmotor_angle");
+  LibXR::Topic::Domain decision_yaw_domain_{"decision_tx"};
+  LibXR::Topic topic_decision_yaw_ =
+      LibXR::Topic::CreateTopic<DecisionYawData>("decision_yaw", &decision_yaw_domain_);
   LibXR::Event gimbal_event_;
   LibXR::Mutex mode_mutex_;
   DoubleyawEvent requested_mode_ = DoubleyawEvent::SET_MODE_RELAX;
@@ -505,6 +522,8 @@ class Doubleyaw
   float patrol_center_ = 0.0f;
   LibXR::CycleValue<float> patrol_phase_ = 0.0f;
   LibXR::CycleValue<float> target_yaw_cmd_ = 0.0f;
-  float abs_angle_yaw_ = 0.0f;
+  float abs_angle_yaw_ = 0.0f;  ///< Small yaw relative to the big axis (rad).
+  float big_yaw_angle_ = 0.0f;  ///< Big yaw relative to the chassis (rad).
+  float relative_yaw_ = 0.0f;   ///< Helm control angle in [-pi, pi) rad.
   TestData test_data_{};
 };
